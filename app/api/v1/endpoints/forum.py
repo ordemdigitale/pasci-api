@@ -1,7 +1,7 @@
 # app/api/v1/endpoints/forum.py | Forum endpoints
 import json
 import os, uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form, Request
 from sqlmodel import select, desc, func
 from sqlalchemy import or_, text, update as sa_update, delete as sa_delete, insert as sa_insert
@@ -16,6 +16,7 @@ from app.database.session import get_db
 from app.models.forum import (
     PoleConcertation,
     TaskForceOsc,
+    TaskForcePreuve,
     TaskForceMembre,
     TaskForceDocument,
     task_force_osc_membre,
@@ -50,6 +51,7 @@ from app.schemas.forum import (
     TaskForceOscCreate, TaskForceOscMembre, TaskForceOscRead, TaskForceOscUpdate,
     TaskForceMembreCreate, TaskForceMembreRead, TaskForceMembreUpdate,
     TaskForceDocumentRead, ArborescenceCategorie,
+    TaskForcePreuveRead, PreuvesPage,
 )
 from app.core.auth import get_current_user, get_current_staff_user, get_current_superuser, get_optional_current_user
 
@@ -586,6 +588,191 @@ async def membres_task_force_nationale(db: AsyncSession = Depends(get_db)):
         .order_by(TaskForceOsc.ordre, TaskForceOsc.nom, TaskForceMembre.ordre, TaskForceMembre.nom)
     )
     return [await _membre_read(db, membre, nom_tf) for membre, nom_tf in result.all()]
+
+
+# ── Archivage des preuves ────────────────────────────────────────────────
+
+PHOTOS_MAX = 6
+
+
+def _preuve_read(preuve: TaskForcePreuve, task_force_nom: Optional[str] = None) -> TaskForcePreuveRead:
+    photos = []
+    if preuve.photos:
+        try:
+            photos = [f"{settings.API_BASE_URL}/static/{chemin}" for chemin in json.loads(preuve.photos)]
+        except (ValueError, TypeError):
+            photos = []
+    return TaskForcePreuveRead(
+        id=preuve.id, task_force_id=preuve.task_force_id, task_force_nom=task_force_nom,
+        titre=preuve.titre, date_action=preuve.date_action, thematique=preuve.thematique,
+        objectif=preuve.objectif, nature=preuve.nature,
+        groupe_thematique=preuve.groupe_thematique,
+        document_url=f"{settings.API_BASE_URL}/static/{preuve.document_path}" if preuve.document_path else None,
+        document_nom=preuve.document_nom, photos_urls=photos,
+        observations=preuve.observations, perspectives=preuve.perspectives,
+        auteur_nom=preuve.auteur_nom, auteur_osc=preuve.auteur_osc,
+        created_at=preuve.created_at,
+    )
+
+
+@forum_router.post(
+    "/task-forces/preuves",
+    response_model=TaskForcePreuveRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def deposer_preuve(
+    titre: str = Form(..., min_length=1),
+    task_force_id: Optional[int] = Form(None),
+    date_action: Optional[date] = Form(None),
+    thematique: Optional[str] = Form(None),
+    objectif: Optional[str] = Form(None),
+    nature: Optional[str] = Form(None),
+    groupe_thematique: Optional[str] = Form(None),
+    observations: Optional[str] = Form(None),
+    perspectives: Optional[str] = Form(None),
+    document: Optional[UploadFile] = File(None),
+    photos: List[UploadFile] = File(default=[]),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Archiver la preuve d'une action : renseignée depuis le site par un membre.
+
+    Le dépôt demande d'être connecté — la trace doit pouvoir être rattachée à
+    son auteur, et les fichiers déposés engagent la plateforme.
+    """
+    if task_force_id and not await db.get(TaskForceOsc, task_force_id):
+        raise HTTPException(status_code=404, detail="Task force non trouvée.")
+    if len(photos or []) > PHOTOS_MAX:
+        raise HTTPException(status_code=422, detail=f"{PHOTOS_MAX} photos au maximum.")
+
+    chemin_doc = nom_doc = None
+    if document and document.filename:
+        chemin_doc = save_supporting_document(document, "document", relative_dir="task-forces/preuves")
+        nom_doc = document.filename[:300]
+
+    chemins_photos = []
+    for photo in photos or []:
+        if photo and photo.filename:
+            chemins_photos.append(
+                save_supporting_document(photo, "photos", relative_dir="task-forces/preuves")
+            )
+
+    osc_nom = None
+    if current_user.osc_id:
+        osc = await db.get(Osc, current_user.osc_id)
+        osc_nom = osc.name if osc else None
+
+    preuve = TaskForcePreuve(
+        task_force_id=task_force_id,
+        titre=titre.strip(),
+        date_action=date_action,
+        thematique=(thematique or "").strip() or None,
+        objectif=(objectif or "").strip() or None,
+        nature=(nature or "").strip() or None,
+        groupe_thematique=(groupe_thematique or "").strip() or None,
+        document_path=chemin_doc,
+        document_nom=nom_doc,
+        photos=json.dumps(chemins_photos) if chemins_photos else None,
+        observations=(observations or "").strip() or None,
+        perspectives=(perspectives or "").strip() or None,
+        auteur_id=current_user.id,
+        auteur_nom=current_user.full_name or current_user.username or current_user.email,
+        auteur_osc=osc_nom,
+    )
+    db.add(preuve)
+    await db.commit()
+    await db.refresh(preuve)
+
+    await journaliser(
+        db, current_user, action="preuve_deposee", cible_type="task_force",
+        cible_id=str(task_force_id) if task_force_id else None, cible_libelle=preuve.titre,
+        details=f"{len(chemins_photos)} photo(s)" + (" · document joint" if chemin_doc else ""),
+    )
+    return _preuve_read(preuve)
+
+
+@forum_router.get("/task-forces/preuves", response_model=PreuvesPage)
+async def lister_preuves(
+    page: int = Query(1, ge=1),
+    size: int = Query(25, ge=1, le=100),
+    task_force_id: Optional[int] = Query(None),
+    thematique: Optional[str] = Query(None),
+    groupe_thematique: Optional[str] = Query(None),
+    depuis: Optional[date] = Query(None),
+    jusqu_a: Optional[date] = Query(None),
+    search: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff_user),
+):
+    """Preuves archivées, de la plus récente à la plus ancienne (back-office)."""
+    conditions = []
+    if task_force_id:
+        conditions.append(TaskForcePreuve.task_force_id == task_force_id)
+    if thematique:
+        conditions.append(TaskForcePreuve.thematique.ilike(f"%{thematique.strip()}%"))
+    if groupe_thematique:
+        conditions.append(TaskForcePreuve.groupe_thematique.ilike(f"%{groupe_thematique.strip()}%"))
+    if depuis:
+        conditions.append(TaskForcePreuve.date_action >= depuis)
+    if jusqu_a:
+        conditions.append(TaskForcePreuve.date_action <= jusqu_a)
+    if search and search.strip():
+        motif = f"%{search.strip()}%"
+        conditions.append(or_(
+            TaskForcePreuve.titre.ilike(motif),
+            TaskForcePreuve.objectif.ilike(motif),
+            TaskForcePreuve.observations.ilike(motif),
+            TaskForcePreuve.perspectives.ilike(motif),
+            TaskForcePreuve.auteur_osc.ilike(motif),
+        ))
+
+    total = (await db.execute(
+        select(func.count(TaskForcePreuve.id)).where(*conditions)
+    )).scalar_one()
+    result = await db.execute(
+        select(TaskForcePreuve, TaskForceOsc.nom)
+        .join(TaskForceOsc, TaskForceOsc.id == TaskForcePreuve.task_force_id, isouter=True)
+        .where(*conditions)
+        .order_by(desc(TaskForcePreuve.created_at))
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+    return PreuvesPage(
+        items=[_preuve_read(p, nom) for p, nom in result.all()],
+        total=total, page=page, size=size, pages=(total + size - 1) // size,
+    )
+
+
+@forum_router.delete("/task-forces/preuves/{preuve_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def supprimer_preuve(
+    preuve_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff_user),
+):
+    """Supprimer une preuve et ses fichiers (staff only)."""
+    preuve = await db.get(TaskForcePreuve, preuve_id)
+    if not preuve:
+        raise HTTPException(status_code=404, detail="Preuve non trouvée.")
+
+    chemins = [preuve.document_path] if preuve.document_path else []
+    if preuve.photos:
+        try:
+            chemins += json.loads(preuve.photos)
+        except (ValueError, TypeError):
+            pass
+    for relatif in chemins:
+        chemin = os.path.join(settings.UPLOAD_DIR, relatif)
+        if os.path.exists(chemin):
+            os.remove(chemin)
+
+    titre = preuve.titre
+    await db.delete(preuve)
+    await db.commit()
+    await journaliser(
+        db, current_user, action="preuve_supprimee", cible_type="task_force",
+        cible_libelle=titre,
+    )
+    return None
 
 
 @forum_router.get("/task-forces/{slug}", response_model=TaskForceOscRead)

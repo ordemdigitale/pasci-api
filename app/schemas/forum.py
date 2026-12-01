@@ -1,5 +1,5 @@
 # app/schemas/forum.py | Schemas for forum feature
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional, List
 from pydantic import BaseModel, Field, computed_field
 from uuid import UUID
@@ -395,3 +395,38 @@ class ArborescenceCategorie(BaseModel):
     categorie: str
     sous_categories: List[str] = []
     nb_documents: int = 0
+
+
+# ─────────────────────────────────────────────────────
+# ARCHIVAGE DES PREUVES (actions des task forces)
+# ─────────────────────────────────────────────────────
+
+class TaskForcePreuveRead(BaseModel):
+    id: int
+    task_force_id: Optional[int] = None
+    task_force_nom: Optional[str] = None
+    titre: str
+    date_action: Optional[date] = None
+    thematique: Optional[str] = None
+    objectif: Optional[str] = None
+    nature: Optional[str] = None
+    groupe_thematique: Optional[str] = None
+    document_url: Optional[str] = None
+    document_nom: Optional[str] = None
+    photos_urls: List[str] = []
+    observations: Optional[str] = None
+    perspectives: Optional[str] = None
+    auteur_nom: Optional[str] = None
+    auteur_osc: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class PreuvesPage(BaseModel):
+    items: List[TaskForcePreuveRead]
+    total: int
+    page: int
+    size: int
+    pages: int

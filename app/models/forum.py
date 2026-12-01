@@ -1,7 +1,7 @@
 # app/models/forum.py | Forum models: PoleConcertation, ForumSujet, ForumCommentaire
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from sqlmodel import SQLModel, Field, Relationship
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, Table, TEXT, UniqueConstraint, func
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Integer, Table, TEXT, UniqueConstraint, func
 from typing import Optional, List, TYPE_CHECKING
 from uuid import UUID
 import slugify as slugify_lib
@@ -182,6 +182,51 @@ class TaskForceDocument(SQLModel, table=True):
 
     def __repr__(self) -> str:
         return f"<TaskForceDocument: {self.titre}>"
+
+
+
+class TaskForcePreuve(SQLModel, table=True):
+    """Preuve d'une action menée par une task force (archivage).
+
+    Déposée depuis le site par un membre, consultée depuis le back-office :
+    document justificatif, photos, objectif poursuivi, observations et
+    perspectives.
+    """
+
+    __tablename__ = "task_force_preuve"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    task_force_id: Optional[int] = Field(
+        default=None, foreign_key="task_force_osc.id", ondelete="SET NULL", index=True
+    )
+
+    titre: str = Field(max_length=300, nullable=False)
+    date_action: Optional[date] = Field(default=None, sa_column=Column(Date, nullable=True))
+    thematique: Optional[str] = Field(default=None, max_length=200, index=True)
+    objectif: Optional[str] = Field(default=None, sa_column=Column(TEXT, nullable=True))
+    # Nature de l'action, saisie librement (atelier, plaidoyer, campagne…)
+    nature: Optional[str] = Field(default=None, max_length=200)
+    groupe_thematique: Optional[str] = Field(default=None, max_length=200, index=True)
+
+    document_path: Optional[str] = Field(default=None, max_length=2048)
+    document_nom: Optional[str] = Field(default=None, max_length=300)
+    # Photos : chemins relatifs sérialisés en JSON
+    photos: Optional[str] = Field(default=None, sa_column=Column(TEXT, nullable=True))
+
+    observations: Optional[str] = Field(default=None, sa_column=Column(TEXT, nullable=True))
+    perspectives: Optional[str] = Field(default=None, sa_column=Column(TEXT, nullable=True))
+
+    auteur_id: Optional[UUID] = Field(default=None, foreign_key="user.id", ondelete="SET NULL")
+    auteur_nom: Optional[str] = Field(default=None, max_length=255)
+    auteur_osc: Optional[str] = Field(default=None, max_length=300)
+
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        sa_column=Column(DateTime(timezone=True), server_default=func.now(), index=True),
+    )
+
+    def __repr__(self) -> str:
+        return f"<TaskForcePreuve: {self.titre}>"
 
 
 class PoleSondage(SQLModel, table=True):
