@@ -3,7 +3,7 @@
 Pydantic schemas for Formation model
 """
 from datetime import datetime
-from typing import Optional, List
+from typing import Literal, Optional, List
 from uuid import UUID
 from pydantic import BaseModel, Field, computed_field, field_validator
 from app.core.config import settings
@@ -76,6 +76,11 @@ class FormationInscriptionCreate(BaseModel):
     participant_email: str = Field(..., min_length=3)
     participant_phone: str = Field(..., min_length=8, description="Contact téléphonique")
     categorie_acteur: str
+    # Structure représentée ; facultative pour le grand public
+    organisation: Optional[str] = Field(default=None, max_length=300)
+    zone_crasc: Optional[str] = Field(default=None, max_length=50)
+    # resident : habite la ville où se tient la formation ; sinon non_resident
+    residence: Optional[Literal["resident", "non_resident"]] = None
     # Compat backward : si fourni directement
     participant_name: Optional[str] = None
 
@@ -104,6 +109,9 @@ class FormationInscriptionRead(BaseModel):
     participant_email: str
     participant_phone: Optional[str] = None
     categorie_acteur: Optional[str] = None
+    organisation: Optional[str] = None
+    zone_crasc: Optional[str] = None
+    residence: Optional[str] = None
     is_completed: bool
     completed_at: Optional[datetime] = None
     certificate_issued: bool

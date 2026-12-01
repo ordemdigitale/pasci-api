@@ -200,6 +200,11 @@ class FormationInscription(SQLModel, table=True):
     participant_email: str = Field(max_length=255)
     participant_phone: Optional[str] = Field(default=None, max_length=30)
     categorie_acteur: Optional[str] = Field(default=None, max_length=100)
+    # Structure du participant et rattachement géographique (retours PdoC)
+    organisation: Optional[str] = Field(default=None, max_length=300, description="OSC, institution ou structure")
+    zone_crasc: Optional[str] = Field(default=None, max_length=50, description="Centre, Est, Nord, Ouest, Sud")
+    # « resident » : habite la ville où se tient la formation ; sinon « non_resident »
+    residence: Optional[str] = Field(default=None, max_length=20)
     is_completed: bool = Field(default=False)
     completed_at: Optional[datetime] = Field(default=None)
     certificate_issued: bool = Field(default=False)

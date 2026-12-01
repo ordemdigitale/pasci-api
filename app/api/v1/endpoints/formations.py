@@ -1518,6 +1518,9 @@ async def inscrire_participant(
         participant_email=data.participant_email.strip().lower(),
         participant_phone=data.participant_phone,
         categorie_acteur=data.categorie_acteur,
+        organisation=(data.organisation or "").strip() or None,
+        zone_crasc=data.zone_crasc,
+        residence=data.residence,
         payment_status=payment_status,
         payment_amount=formation.price if formation.type == "payante" else None,
     )
@@ -1790,6 +1793,11 @@ async def list_inscriptions(
     return inscriptions
 
 
+LIBELLES_RESIDENCE = {
+    "resident": "Résident (habite la ville de la formation)",
+    "non_resident": "Non-résident (habite hors de la ville)",
+}
+
 STATUTS_PAIEMENT = {
     "gratuite": "Gratuite", "pending": "À payer", "soumis": "En vérification",
     "confirmed": "Payée", "failed": "Refusée",
@@ -1810,7 +1818,8 @@ async def exporter_inscriptions(
     classeur = Workbook()
     feuille = classeur.active
     feuille.title = "Inscrits"
-    entetes = ["Nom", "Prénoms", "Email", "Téléphone", "Catégorie d'acteurs", "Date d'inscription",
+    entetes = ["Nom", "Prénoms", "Email", "Téléphone", "Catégorie d'acteurs",
+               "OSC / institution", "Zone CRASC", "Résidence", "Date d'inscription",
                "Paiement", "Montant (FCFA)", "Formation terminée", "Certificat"]
     feuille.append(entetes)
     for cellule in feuille[1]:
@@ -1822,15 +1831,19 @@ async def exporter_inscriptions(
             i.participant_email,
             i.participant_phone or "",
             i.categorie_acteur or "Non renseigné",
+            i.organisation or "",
+            i.zone_crasc or "",
+            LIBELLES_RESIDENCE.get(i.residence, ""),
             i.created_at.replace(tzinfo=None) if i.created_at else None,
             STATUTS_PAIEMENT.get(i.payment_status, i.payment_status),
             i.payment_amount,
             "Oui" if i.is_completed else "Non",
             "Oui" if i.certificate_issued else "Non",
         ])
-    for colonne, largeur in zip("ABCDEFGHIJ", (20, 24, 32, 18, 34, 20, 16, 14, 18, 12)):
+    for colonne, largeur in zip("ABCDEFGHIJKLM", (20, 24, 32, 18, 34, 30, 14, 16, 20, 16, 14, 18, 12)):
         feuille.column_dimensions[colonne].width = largeur
-    for cellule in feuille["F"][1:]:
+    # Colonne I : date d'inscription
+    for cellule in feuille["I"][1:]:
         cellule.number_format = "DD/MM/YYYY HH:MM"
 
     tampon = io.BytesIO()
