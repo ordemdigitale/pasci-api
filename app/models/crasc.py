@@ -63,7 +63,7 @@ class Crasc(SQLModel, table=True):
   )
   updated_at: datetime = Field(
     default_factory=lambda: datetime.now(timezone.utc),
-    sa_column=Column(DateTime(timezone=True), server_default=func.now(), server_onupdate=func.now()),
+    sa_column=Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
   )
 
   # Création automatique de slug
@@ -92,7 +92,7 @@ class Region(SQLModel, table=True):
   )
   updated_at: datetime = Field(
     default_factory=lambda: datetime.now(timezone.utc),
-    sa_column=Column(DateTime(timezone=True), server_default=func.now(), server_onupdate=func.now()),
+    sa_column=Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
   )  
 
   # Création automatique de slug
@@ -122,7 +122,7 @@ class OscType(SQLModel, table=True):
   )
   updated_at: datetime = Field(
     default_factory=lambda: datetime.now(timezone.utc),
-    sa_column=Column(DateTime(timezone=True), server_default=func.now(), server_onupdate=func.now()),
+    sa_column=Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
   )
 
   # Création automatique de slug
@@ -294,7 +294,7 @@ class Osc(SQLModel, table=True):
   )
   updated_at: datetime = Field(
     default_factory=lambda: datetime.now(timezone.utc),
-    sa_column=Column(DateTime(timezone=True), server_default=func.now(), server_onupdate=func.now()),
+    sa_column=Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
   )
 
   # Création automatique de slug
@@ -328,7 +328,7 @@ class OscModificationRequest(SQLModel, table=True):
   )
   updated_at: datetime = Field(
     default_factory=lambda: datetime.now(timezone.utc),
-    sa_column=Column(DateTime(timezone=True), server_default=func.now(), server_onupdate=func.now()),
+    sa_column=Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
   )
   reviewed_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
@@ -367,7 +367,7 @@ class News(SQLModel, table=True):
   )
   updated_at: datetime = Field(
     default_factory=lambda: datetime.now(timezone.utc),
-    sa_column=Column(DateTime(timezone=True), server_default=func.now(), server_onupdate=func.now()),
+    sa_column=Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
   )
 
   # Création automatique de slug
@@ -428,7 +428,7 @@ class Evenement(SQLModel, table=True):
   )
   updated_at: datetime = Field(
     default_factory=lambda: datetime.now(timezone.utc),
-    sa_column=Column(DateTime(timezone=True), server_default=func.now(), server_onupdate=func.now()),
+    sa_column=Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
   )
 
   def __repr__(self) -> str:

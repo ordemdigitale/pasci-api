@@ -492,6 +492,63 @@ async def deposer_document(
     return _document_read(doc)
 
 
+@forum_router.patch("/task-forces/documents/{document_id}", response_model=TaskForceDocumentRead)
+async def modifier_document(
+    document_id: int,
+    titre: Optional[str] = Form(None),
+    categorie: Optional[str] = Form(None),
+    sous_categorie: Optional[str] = Form(None),
+    description: Optional[str] = Form(None),
+    fichier: Optional[UploadFile] = File(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff_user),
+):
+    """Corriger un document déposé : intitulé, rangement, description ou fichier."""
+    doc = await db.get(TaskForceDocument, document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document non trouvé.")
+
+    nouvelle_categorie = categorie or doc.categorie
+    if categorie is not None and not categorie_valide(categorie):
+        raise HTTPException(status_code=422, detail=f"Catégorie inconnue : {categorie}")
+    # Une sous-catégorie vide remet le document à la racine de sa catégorie
+    nouvelle_sous = doc.sous_categorie if sous_categorie is None else (sous_categorie or None)
+    if not sous_categorie_valide(nouvelle_categorie, nouvelle_sous):
+        raise HTTPException(
+            status_code=422,
+            detail=f"« {nouvelle_sous} » n'appartient pas à la catégorie « {nouvelle_categorie} ».",
+        )
+
+    if titre is not None and titre.strip():
+        doc.titre = titre.strip()
+    doc.categorie = nouvelle_categorie
+    doc.sous_categorie = nouvelle_sous
+    if description is not None:
+        doc.description = description.strip() or None
+
+    if fichier and fichier.filename:
+        # Le fichier remplacé est supprimé : rien d'orphelin sur le serveur
+        ancien = doc.fichier_path
+        doc.fichier_path = save_supporting_document(fichier, "fichier", relative_dir="task-forces")
+        doc.fichier_nom = fichier.filename[:300]
+        try:
+            doc.taille_octets = os.path.getsize(os.path.join(settings.UPLOAD_DIR, doc.fichier_path))
+        except OSError:
+            doc.taille_octets = None
+        if ancien:
+            chemin = os.path.join(settings.UPLOAD_DIR, ancien)
+            if os.path.exists(chemin):
+                os.remove(chemin)
+
+    await db.commit()
+    await db.refresh(doc)
+    await journaliser(
+        db, current_user, action="task_force_document_modifie", cible_type="task_force",
+        cible_id=str(doc.task_force_id) if doc.task_force_id else None, cible_libelle=doc.titre,
+    )
+    return _document_read(doc)
+
+
 @forum_router.delete("/task-forces/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def supprimer_document(
     document_id: int,
@@ -715,6 +772,10 @@ async def modifier_membre(
         membre.zone_crasc = await _zone_crasc_de_losc(db, membre.osc_id)
     await db.commit()
     await db.refresh(membre)
+    await journaliser(
+        db, current_user, action="task_force_membre_modifie", cible_type="task_force",
+        cible_id=str(membre.task_force_id), cible_libelle=membre.nom,
+    )
     return await _membre_read(db, membre)
 
 

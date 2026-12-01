@@ -1,5 +1,5 @@
 import os, re, shutil, uuid
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from typing import Dict
@@ -157,3 +157,28 @@ async def upload_config_media(
     await db.commit()
     await db.refresh(row)
     return {"key": row.key, "value": row.value}
+
+@site_config_router.delete("/media/{key}", status_code=status.HTTP_200_OK)
+async def retirer_config_media(
+    key: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff_user),
+):
+    """Retire un média de l'accueil : vide la clé et supprime le fichier envoyé.
+
+    Sert à faire disparaître une vidéo ou un podcast dépassé (direct terminé,
+    contenu expiré) sans laisser le fichier sur le serveur.
+    """
+    _verifier_cle(key)
+    row = (await db.execute(select(SiteConfig).where(SiteConfig.key == key))).scalars().first()
+    if not row or not (row.value or "").strip():
+        return {"key": key, "value": ""}
+
+    if "/static/accueil-medias/" in row.value:
+        chemin = os.path.join(settings.UPLOAD_DIR, "accueil-medias", os.path.basename(row.value))
+        if os.path.exists(chemin):
+            os.remove(chemin)
+
+    row.value = ""
+    await db.commit()
+    return {"key": key, "value": ""}

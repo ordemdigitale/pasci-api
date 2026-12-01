@@ -40,7 +40,7 @@ class Jobs(SQLModel, table=True):
     )
     updated_at: datetime = Field(
       default_factory=lambda: datetime.now(timezone.utc),
-      sa_column=Column(DateTime(timezone=True), server_default=func.now(), server_onupdate=func.now()),
+      sa_column=Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
     )
 
     # Création automatique de slug

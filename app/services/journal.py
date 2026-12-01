@@ -41,6 +41,12 @@ LIBELLES_ACTIONS = {
     "task_force_creee": "Task force créée",
     "task_force_modifiee": "Task force modifiée",
     "task_force_supprimee": "Task force supprimée",
+    "task_force_membre_ajoute": "Membre ajouté à une task force",
+    "task_force_membre_modifie": "Membre d'une task force modifié",
+    "task_force_membre_retire": "Membre retiré d'une task force",
+    "task_force_document_depose": "Document déposé",
+    "task_force_document_modifie": "Document modifié",
+    "task_force_document_supprime": "Document supprimé",
     # Contact et messages
     "contact_reponse": "Réponse à un message de contact",
     "message_groupe_envoye": "Message groupé envoyé",
