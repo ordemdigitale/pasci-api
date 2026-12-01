@@ -688,7 +688,12 @@ async def deposer_preuve(
         cible_id=str(task_force_id) if task_force_id else None, cible_libelle=preuve.titre,
         details=f"{len(chemins_photos)} photo(s)" + (" · document joint" if chemin_doc else ""),
     )
-    return _preuve_read(preuve)
+    # Nom de la taskforce renvoyé comme dans la liste, pour un affichage immédiat
+    nom_tf = None
+    if preuve.task_force_id:
+        tf = await db.get(TaskForceOsc, preuve.task_force_id)
+        nom_tf = tf.nom if tf else None
+    return _preuve_read(preuve, nom_tf)
 
 
 @forum_router.get("/task-forces/preuves", response_model=PreuvesPage)
