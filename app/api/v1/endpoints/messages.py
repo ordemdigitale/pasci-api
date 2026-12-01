@@ -54,7 +54,11 @@ async def _oscs_ciblees(db: AsyncSession, criteres: CriteresDestinataires) -> Li
     if not vise_osc:
         return []
 
-    conditions = [Osc.statut_publication == "publie", Osc.is_visible == True]  # noqa: E712
+    # Une fiche masquée de l'annuaire public reste une OSC membre de la
+    # plateforme : elle doit recevoir les messages. Seules les fiches rejetées
+    # sont écartées. Les effectifs affichés correspondent ainsi exactement à
+    # ceux des pôles, des CRASC et de l'annuaire.
+    conditions = [Osc.statut_publication == "publie"]
     if criteres.crasc_ids:
         conditions.append(Osc.crasc_id.in_(criteres.crasc_ids))
     if criteres.type_osc_ids:
@@ -142,7 +146,9 @@ async def criteres_disponibles(
     current_user: User = Depends(get_current_staff_user),
 ):
     """Valeurs sélectionnables et nombre d'OSC publiées derrière chacune."""
-    publiees = (Osc.statut_publication == "publie", Osc.is_visible == True)  # noqa: E712
+    # Même règle que pour la sélection : les fiches masquées comptent parmi
+    # les destinataires, les fiches rejetées non.
+    publiees = (Osc.statut_publication == "publie",)
 
     async def compter(colonne) -> dict:
         result = await db.execute(
