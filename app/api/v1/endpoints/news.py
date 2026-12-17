@@ -1,7 +1,8 @@
 # app/api/v1/endpoints/news.py | News endpoints
+import html
 import os
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Literal, Optional, List
 
 import slugify
@@ -13,12 +14,16 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.config import settings
 from app.database.session import get_db
+from app.schemas.fiche_actualite import FicheActualiteComplete
+from app.services.file_uploads import save_supporting_document
+from app.services.photos_actualite import PHOTOS_MINIMUM, enregistrer_photo
 from app.schemas.crasc import (
     NewsRead,
     NewsReadDetail,
     NewsUpdate, MaNewsRead, NewsAdminListe
 )
 from app.models.crasc import Crasc, News, Osc
+from app.models.fiche_actualite import FicheActualite, NewsPhoto
 from app.models.users import User
 from app.services.email import send_actualite_rejetee
 from app.services.journal import journaliser
@@ -237,45 +242,381 @@ async def _osc_du_compte(db: AsyncSession, user: User):
     return osc
 
 
+# ——— « Publier mon actualité » : fiche de collecte ANNEXE 1 ———
+
+MOTS_CLES_MIN = 3
+MOTS_CLES_MAX = 5
+
+
+def _texte(valeur: Optional[str]) -> Optional[str]:
+    return valeur.strip() if valeur and valeur.strip() else None
+
+
+def _erreur_champ(champ: str, message: str):
+    return HTTPException(
+        status_code=422,
+        detail={"type": "validation_error", "errors": [{"field": champ, "message": message}]},
+    )
+
+
+def _requis(valeur: Optional[str], champ: str, libelle: str) -> str:
+    propre = _texte(valeur)
+    if not propre:
+        raise _erreur_champ(champ, f"{libelle} est obligatoire.")
+    return propre
+
+
+def _entier(valeur: Optional[str], champ: str, libelle: str) -> Optional[int]:
+    propre = _texte(valeur)
+    if propre is None:
+        return None
+    try:
+        nombre = int(propre)
+    except ValueError:
+        raise _erreur_champ(champ, f"{libelle} doit être un nombre entier.")
+    if nombre < 0:
+        raise _erreur_champ(champ, f"{libelle} ne peut pas être négatif.")
+    return nombre
+
+
+def _date_champ(valeur: Optional[str], champ: str, libelle: str, obligatoire: bool = False) -> Optional[date]:
+    propre = _texte(valeur)
+    if not propre:
+        if obligatoire:
+            raise _erreur_champ(champ, f"{libelle} est obligatoire.")
+        return None
+    try:
+        return date.fromisoformat(propre[:10])
+    except ValueError:
+        raise _erreur_champ(champ, f"{libelle} : date invalide (format AAAA-MM-JJ).")
+
+
+def _duree_totale(heure_debut: Optional[str], heure_fin: Optional[str], fournie: Optional[str]) -> Optional[str]:
+    """Durée saisie si elle existe, sinon calculée à partir des heures."""
+    if fournie:
+        return fournie[:50]
+    if not heure_debut or not heure_fin:
+        return None
+    try:
+        debut_h, debut_m = (int(p) for p in heure_debut.split(":")[:2])
+        fin_h, fin_m = (int(p) for p in heure_fin.split(":")[:2])
+    except ValueError:
+        return None
+    minutes = (fin_h * 60 + fin_m) - (debut_h * 60 + debut_m)
+    if minutes <= 0:  # activité à cheval sur minuit ou heures incohérentes
+        return None
+    heures, reste = divmod(minutes, 60)
+    if heures and reste:
+        return f"{heures} h {reste:02d}"
+    return f"{heures} h" if heures else f"{reste} min"
+
+
+def _mots_cles(valeur: Optional[str]) -> str:
+    mots = [m.strip() for m in (_texte(valeur) or "").replace(";", ",").split(",") if m.strip()]
+    if not MOTS_CLES_MIN <= len(mots) <= MOTS_CLES_MAX:
+        raise _erreur_champ(
+            "mots_cles",
+            f"Indiquez entre {MOTS_CLES_MIN} et {MOTS_CLES_MAX} mots-clés, séparés par des virgules.",
+        )
+    return ", ".join(mots)
+
+
+def _supprimer_fichier(chemin_relatif: Optional[str]) -> None:
+    """Nettoyage après un envoi refusé : pas de fichier orphelin dans uploads."""
+    if not chemin_relatif:
+        return
+    chemin = os.path.join(settings.UPLOAD_DIR, chemin_relatif)
+    if os.path.exists(chemin):
+        os.remove(chemin)
+
+
+def _contenu_article(fiche: FicheActualite) -> str:
+    """
+    Pré-rédaction de l'article à partir de la fiche : le point focal CRASC la
+    relit et la réécrit dans l'admin avant publication.
+    """
+    def paragraphes(texte: Optional[str]) -> str:
+        if not texte:
+            return ""
+        return "".join(f"<p>{html.escape(ligne.strip())}</p>" for ligne in texte.splitlines() if ligne.strip())
+
+    def bloc(titre: str, texte: Optional[str]) -> str:
+        corps = paragraphes(texte)
+        return f"<h3>{html.escape(titre)}</h3>{corps}" if corps else ""
+
+    morceaux = [paragraphes(fiche.resume)]
+
+    lieu = ", ".join(filter(None, [fiche.lieu_precis, fiche.ville, fiche.region]))
+    if fiche.date_activite:
+        contexte = f"Activité organisée le {fiche.date_activite.strftime('%d/%m/%Y')}"
+        if lieu:
+            contexte += f" à {lieu}"
+        if fiche.structure_organisatrice:
+            contexte += f", par {fiche.structure_organisatrice}"
+        morceaux.append(f"<p><em>{html.escape(contexte)}.</em></p>")
+
+    morceaux.append(bloc("Objectif de l'activité", fiche.objectif_activite))
+    morceaux.append(bloc("Pourquoi cette activité ?", fiche.problemes_besoins))
+    morceaux.append(bloc("Déroulement", fiche.deroulement))
+    morceaux.append(bloc("Résultats et changements constatés", fiche.resultats))
+
+    if fiche.nb_participants:
+        details = []
+        for libelle, valeur in (
+            ("femmes", fiche.nb_femmes),
+            ("hommes", fiche.nb_hommes),
+            ("personnes de moins de 35 ans", fiche.nb_moins_35_ans),
+            ("personnes vivant avec un handicap", fiche.nb_personnes_handicap),
+            ("OSC représentées", fiche.nb_osc_representees),
+        ):
+            if valeur:
+                details.append(f"{valeur} {libelle}")
+        phrase = f"{fiche.nb_participants} participants"
+        if details:
+            phrase += " — dont " + ", ".join(details)
+        morceaux.append(bloc("Participation", phrase))
+
+    acteurs = []
+    if fiche.partenaires:
+        acteurs.append(f"Partenaires : {fiche.partenaires}")
+    if fiche.beneficiaires:
+        acteurs.append(f"Bénéficiaires : {fiche.beneficiaires}")
+    if fiche.autorites_presentes:
+        acteurs.append(f"Autorités présentes : {fiche.autorites_presentes}")
+    morceaux.append(bloc("Acteurs de l'activité", "\n".join(acteurs)))
+
+    return "".join(m for m in morceaux if m)
+
+
 @news_router.post("/mon-osc", response_model=MaNewsRead, status_code=status.HTTP_201_CREATED)
 async def publier_mon_actualite(
-    title: Optional[str] = Form(None),
-    content: Optional[str] = Form(None),
-    thumbnail: Optional[UploadFile] = File(None),
+    # ——— En-tête de la fiche ———
+    zone_crasc: Optional[str] = Form(None),
+    date_fiche: Optional[str] = Form(None),
+    # ——— Section A : identification de l'activité ———
+    intitule_activite: Optional[str] = Form(None),
+    objectif_activite: Optional[str] = Form(None),
+    structure_organisatrice: Optional[str] = Form(None),
+    partenaires: Optional[str] = Form(None),
+    beneficiaires: Optional[str] = Form(None),
+    autorites_presentes: Optional[str] = Form(None),
+    date_activite: Optional[str] = Form(None),
+    heure_debut: Optional[str] = Form(None),
+    heure_fin: Optional[str] = Form(None),
+    duree_totale: Optional[str] = Form(None),
+    region: Optional[str] = Form(None),
+    departement: Optional[str] = Form(None),
+    sous_prefecture: Optional[str] = Form(None),
+    ville: Optional[str] = Form(None),
+    lieu_precis: Optional[str] = Form(None),
+    problemes_besoins: Optional[str] = Form(None),
+    deroulement: Optional[str] = Form(None),
+    resultats: Optional[str] = Form(None),
+    # ——— Section B : données quantitatives ———
+    nb_participants: Optional[str] = Form(None),
+    nb_femmes: Optional[str] = Form(None),
+    nb_hommes: Optional[str] = Form(None),
+    nb_moins_35_ans: Optional[str] = Form(None),
+    nb_personnes_handicap: Optional[str] = Form(None),
+    nb_osc_representees: Optional[str] = Form(None),
+    # ——— Section C : propositions éditoriales ———
+    titre_article: Optional[str] = Form(None),
+    mots_cles: Optional[str] = Form(None),
+    resume: Optional[str] = Form(None),
+    # ——— Section D : photos et consentement ———
+    photos: List[UploadFile] = File(default_factory=list),
+    photo_descriptions: List[str] = Form(default_factory=list),
+    fiche_consentement: Optional[UploadFile] = File(None),
+    # ——— Section E : déclaration de l'agent collecteur ———
+    agent_nom: Optional[str] = Form(None),
+    agent_fonction: Optional[str] = Form(None),
+    agent_zone_crasc: Optional[str] = Form(None),
+    agent_date_collecte: Optional[str] = Form(None),
+    agent_email: Optional[str] = Form(None),
+    agent_telephone: Optional[str] = Form(None),
+    source_verification: Optional[str] = Form(None),
+    attestation: str = Form("false"),
     date_expiration: str = Form("", description="AAAA-MM-JJ ; vide = jamais désactivée"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    « Publier mon actualité » : une OSC publie elle-même une actualité. Elle
-    est rattachée à l'OSC du compte et à son CRASC, et attend la validation
-    du CRASC (modération) avant d'être visible sur le site.
+    « Publier mon actualité » : l'OSC remplit la fiche de collecte des données
+    pour les actualités de la PDOC (ANNEXE 1). L'actualité est rattachée à
+    l'OSC du compte et à son CRASC, et attend la validation du CRASC
+    (modération) avant d'être visible sur le site.
+
+    Sont bloquants à l'envoi les éléments qui constituent un motif de rejet :
+    identification de l'activité, propositions éditoriales, 5 photos paysage
+    minimum, fiche de consentement signée et source de vérification.
     """
     osc = await _osc_du_compte(db, current_user)
-    if not title or not title.strip():
-        raise HTTPException(status_code=422, detail="Le titre est requis.")
-    if not content or not content.strip():
-        raise HTTPException(status_code=422, detail="Le texte de l'actualité est requis.")
-    titre = title.strip()
+
+    # ——— Section C : le titre de l'article est le titre de l'actualité ———
+    titre = _requis(titre_article, "titre_article", "Le titre de l'article")
     if (await db.execute(select(News).where(News.title == titre))).scalars().first():
         raise HTTPException(status_code=409, detail="Une actualité avec ce titre existe déjà.")
+    resume_propre = _requis(resume, "resume", "Le résumé / accroche")
+    mots_cles_propres = _mots_cles(mots_cles)
+
+    # ——— Section A ———
+    intitule = _requis(intitule_activite, "intitule_activite", "L'intitulé de l'activité")
+    objectif = _requis(objectif_activite, "objectif_activite", "L'objectif de l'activité")
+    organisatrice = _requis(structure_organisatrice, "structure_organisatrice", "La structure organisatrice")
+    jour_activite = _date_champ(date_activite, "date_activite", "La date de l'activité", obligatoire=True)
+    region_propre = _requis(region, "region", "La région")
+    ville_propre = _requis(ville, "ville", "La ville")
+    pourquoi = _requis(problemes_besoins, "problemes_besoins", "Les problèmes ou besoins justifiant l'activité")
+    comment = _requis(deroulement, "deroulement", "Le déroulement de l'activité")
+    quels_resultats = _requis(resultats, "resultats", "Les résultats de l'activité")
+
+    # ——— Section E ———
+    agent = _requis(agent_nom, "agent_nom", "Le nom de l'agent collecteur")
+    source = _requis(source_verification, "source_verification", "La source de vérification")
+    if attestation.strip().lower() not in ("true", "1", "on", "oui"):
+        raise _erreur_champ("attestation", "Vous devez attester l'exactitude des informations.")
+
+    # ——— Section D : photos et fiche de consentement ———
+    photos_reelles = [p for p in photos if p and p.filename]
+    if len(photos_reelles) < PHOTOS_MINIMUM:
+        raise _erreur_champ(
+            "photos",
+            f"{PHOTOS_MINIMUM} photos minimum sont demandées ({len(photos_reelles)} fournie(s)).",
+        )
+    if not fiche_consentement or not fiche_consentement.filename:
+        raise _erreur_champ("fiche_consentement", "La fiche de consentement signée est obligatoire.")
+
+    chemin_consentement = save_supporting_document(
+        fiche_consentement,
+        field_name="fiche_consentement",
+        relative_dir="actualites-consentements",
+    )
+    photos_enregistrees = []
+    try:
+        for numero, photo in enumerate(photos_reelles, start=1):
+            photos_enregistrees.append(enregistrer_photo(photo, osc.name, jour_activite, numero))
+    except HTTPException:
+        # Une photo refusée (portrait, format…) ne doit pas laisser les
+        # précédentes ni le consentement sur le disque
+        for enregistree in photos_enregistrees:
+            _supprimer_fichier(enregistree["chemin"])
+        _supprimer_fichier(chemin_consentement)
+        raise
 
     news = News(
         title=titre,
-        content=content.strip(),
+        content="",  # rempli juste après, à partir de la fiche
         osc_id=osc.id,
         crasc_id=osc.crasc_id,
         date_expiration=_date_expiration(date_expiration),
-        thumbnail_path=validate_and_process_image(thumbnail) if thumbnail and thumbnail.filename else "default.png",
+        thumbnail_path=photos_enregistrees[0]["chemin"],  # la 1re photo illustre l'actualité
         statut_publication="en_attente",
         auteur_id=current_user.id,
     )
     db.add(news)
+    await db.flush()
+
+    fiche = FicheActualite(
+        news_id=news.id,
+        zone_crasc=_texte(zone_crasc),
+        osc_nom=osc.name,
+        date_fiche=_date_champ(date_fiche, "date_fiche", "La date de la fiche") or date.today(),
+        intitule_activite=intitule,
+        objectif_activite=objectif,
+        structure_organisatrice=organisatrice,
+        partenaires=_texte(partenaires),
+        beneficiaires=_texte(beneficiaires),
+        autorites_presentes=_texte(autorites_presentes),
+        date_activite=jour_activite,
+        heure_debut=_texte(heure_debut),
+        heure_fin=_texte(heure_fin),
+        duree_totale=_duree_totale(_texte(heure_debut), _texte(heure_fin), _texte(duree_totale)),
+        region=region_propre,
+        departement=_texte(departement),
+        sous_prefecture=_texte(sous_prefecture),
+        ville=ville_propre,
+        lieu_precis=_texte(lieu_precis),
+        problemes_besoins=pourquoi,
+        deroulement=comment,
+        resultats=quels_resultats,
+        nb_participants=_entier(nb_participants, "nb_participants", "Le nombre de participants"),
+        nb_femmes=_entier(nb_femmes, "nb_femmes", "Le nombre de femmes"),
+        nb_hommes=_entier(nb_hommes, "nb_hommes", "Le nombre d'hommes"),
+        nb_moins_35_ans=_entier(nb_moins_35_ans, "nb_moins_35_ans", "Le nombre de moins de 35 ans"),
+        nb_personnes_handicap=_entier(nb_personnes_handicap, "nb_personnes_handicap", "Le nombre de personnes vivant avec un handicap"),
+        nb_osc_representees=_entier(nb_osc_representees, "nb_osc_representees", "Le nombre d'OSC représentées"),
+        titre_article=titre,
+        mots_cles=mots_cles_propres,
+        resume=resume_propre,
+        fiche_consentement_path=chemin_consentement,
+        agent_nom=agent,
+        agent_fonction=_texte(agent_fonction),
+        agent_zone_crasc=_texte(agent_zone_crasc) or _texte(zone_crasc),
+        agent_date_collecte=_date_champ(agent_date_collecte, "agent_date_collecte", "La date de collecte") or date.today(),
+        agent_email=_texte(agent_email) or current_user.email,
+        agent_telephone=_texte(agent_telephone),
+        source_verification=source,
+        attestation=True,
+        attestation_le=datetime.now(timezone.utc),
+    )
+    db.add(fiche)
+
+    for numero, photo in enumerate(photos_enregistrees, start=1):
+        description = photo_descriptions[numero - 1] if numero - 1 < len(photo_descriptions) else None
+        db.add(NewsPhoto(
+            news_id=news.id,
+            chemin=photo["chemin"],
+            nom_fichier=photo["nom_fichier"],
+            description=_texte(description),
+            ordre=numero,
+        ))
+
+    news.content = _contenu_article(fiche)
+    db.add(news)
     await db.commit()
+
     result = await db.execute(
         select(News).where(News.id == news.id).options(selectinload(News.crasc), selectinload(News.osc))
     )
     return result.scalars().first()
+
+
+@news_router.get("/{slug}/fiche", response_model=FicheActualiteComplete)
+async def fiche_actualite(
+    slug: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Fiche de collecte et photos d'une actualité : relue par le point focal
+    CRASC au moment de la validation, et consultable par l'OSC qui l'a envoyée.
+    """
+    news = (await db.execute(select(News).where(News.slug == slug))).scalars().first()
+    if not news:
+        raise HTTPException(status_code=404, detail="Actualité introuvable.")
+
+    autorise = (
+        current_user.is_staff
+        or current_user.is_superuser
+        or (current_user.is_redacteur and current_user.crasc_id and current_user.crasc_id == news.crasc_id)
+        or (current_user.osc_id and current_user.osc_id == news.osc_id)
+    )
+    if not autorise:
+        raise HTTPException(status_code=403, detail="Accès réservé au CRASC relecteur et à l'OSC autrice.")
+
+    fiche = (await db.execute(select(FicheActualite).where(FicheActualite.news_id == news.id))).scalars().first()
+    photos = (await db.execute(
+        select(NewsPhoto).where(NewsPhoto.news_id == news.id).order_by(NewsPhoto.ordre)
+    )).scalars().all()
+
+    return FicheActualiteComplete(
+        news_id=news.id,
+        titre=news.title,
+        slug=news.slug,
+        statut_publication=news.statut_publication,
+        fiche=fiche,
+        photos=photos,
+    )
 
 
 @news_router.get("/mon-osc", response_model=List[MaNewsRead])
