@@ -1,7 +1,6 @@
 import io, json, os, re, shutil, uuid, slugify, secrets
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status, UploadFile, Depends, File, Form, Request, Query, Response
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.utils import get_column_letter
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import selectinload, joinedload
@@ -1141,14 +1140,6 @@ def _oui_non(valeur) -> str:
     return "" if valeur is None else ("Oui" if valeur else "Non")
 
 
-ORIGINES_OSC = {"cote_ivoire": "Côte d'Ivoire", "etranger": "À l'étranger"}
-
-
-def _valeur_excel(valeur):
-    """Retire les caractères de contrôle qu'Excel refuse (copier-coller des formulaires)."""
-    return ILLEGAL_CHARACTERS_RE.sub("", valeur) if isinstance(valeur, str) else valeur
-
-
 COLONNES_EXPORT_OSC = [
     ("Nom de l'organisation", lambda o: o.name, 42),
     ("Sigle", lambda o: o.sigle, 16),
@@ -1161,7 +1152,6 @@ COLONNES_EXPORT_OSC = [
     ("Département", lambda o: o.departement, 20),
     ("Sous-préfecture", lambda o: o.sous_prefecture, 20),
     ("Ville", lambda o: o.ville, 18),
-    ("Lieu de naissance de l'OSC", lambda o: ORIGINES_OSC.get(o.origine_organisation, o.origine_organisation), 20),
     ("Email", lambda o: o.email, 30),
     ("Téléphone", lambda o: o.phone, 18),
     ("Contact président", lambda o: o.contact_president, 18),
@@ -1174,16 +1164,11 @@ COLONNES_EXPORT_OSC = [
     ("Domaine prioritaire", lambda o: o.domaine_prioritaire, 28),
     ("Domaine 2", lambda o: o.domaine_prioritaire_2, 24),
     ("Domaine 3", lambda o: o.domaine_prioritaire_3, 24),
-    ("Domaine 4", lambda o: o.domaine_prioritaire_4, 24),
-    ("Domaine 5", lambda o: o.domaine_prioritaire_5, 24),
     ("Zone de couverture", lambda o: o.zone_couverture, 22),
     ("Niveau de couverture", lambda o: o.niveau_couverture, 20),
-    ("Pays couverts hors Côte d'Ivoire", lambda o: o.pays_couverture, 26),
     ("Siège", lambda o: _oui_non(o.existence_siege), 10),
     ("Manuel de procédures", lambda o: _oui_non(o.manuel_procedures), 18),
     ("Plan d'action", lambda o: _oui_non(o.plan_action), 14),
-    ("Plan d'action de l'année en cours", lambda o: _oui_non(o.plan_action_annee_cours), 18),
-    ("Activités et initiatives à venir", lambda o: o.plan_action_annee_cours_details, 40),
     ("Rapports annuels", lambda o: _oui_non(o.rapports_annuels), 16),
     ("Adhésion CRASC", lambda o: o.adhesion_crasc_statut, 16),
     ("Nombre de membres", lambda o: o.nb_membres, 16),
@@ -1192,26 +1177,16 @@ COLONNES_EXPORT_OSC = [
     ("Dont jeunes", lambda o: o.nb_membres_jeunes, 12),
     ("Dont en situation de handicap", lambda o: o.nb_membres_handicap, 16),
     ("Membres du bureau exécutif", lambda o: o.nb_membres_be, 16),
-    ("Organes de gouvernance", lambda o: o.organes_gouvernance, 40),
-    ("Nombre de mandats du BE ou DE", lambda o: o.nombre_mandats_be, 16),
-    ("Durée du mandat du BE ou DE", lambda o: o.duree_mandat_be, 16),
     ("Personnes engagées", lambda o: o.nb_personnes_engagees, 16),
     ("CDI", lambda o: o.nb_cdi, 8),
     ("CDD", lambda o: o.nb_cdd, 8),
     ("Bénéficiaires", lambda o: o.nb_beneficiaires, 14),
-    ("Femmes bénéficiaires", lambda o: o.nb_femmes_beneficiaires, 14),
-    ("Jeunes bénéficiaires", lambda o: o.nb_jeunes_beneficiaires, 14),
-    ("Bénéficiaires en situation de handicap", lambda o: o.nb_beneficiaires_handicap, 18),
     ("Activités réalisées", lambda o: o.nb_activites, 14),
     ("Dernière activité", lambda o: o.date_derniere_activite, 16),
     ("Budget annuel (FCFA)", lambda o: o.budget_annuel, 18),
     ("Types de financement", lambda o: o.type_financement, 26),
     ("Président(e)", lambda o: o.nom_president, 24),
     ("Sexe du président", lambda o: o.sexe_president, 14),
-    ("Désignation du responsable actuel", lambda o: o.date_designation_responsable, 18),
-    ("Prochaine désignation", lambda o: o.date_prochaine_designation, 18),
-    ("Recommandation 1", lambda o: o.recommandations, 40),
-    ("Recommandation 2", lambda o: o.recommandations_2, 40),
     ("Publiée", lambda o: _oui_non(o.statut_publication == "publie" and o.is_visible), 10),
 ]
 
@@ -1316,11 +1291,7 @@ async def exporter_osc(
     feuille.row_dimensions[1].height = 30
 
     for osc in oscs:
-        feuille.append([_valeur_excel(extraire(osc)) for _, extraire, _ in COLONNES_EXPORT_OSC])
-        # Une saisie qui commence par « = » reste du texte, jamais une formule
-        for cellule in feuille[feuille.max_row]:
-            if cellule.data_type == "f":
-                cellule.data_type = "s"
+        feuille.append([extraire(osc) for _, extraire, _ in COLONNES_EXPORT_OSC])
 
     for index, (_, _, largeur) in enumerate(COLONNES_EXPORT_OSC, start=1):
         feuille.column_dimensions[get_column_letter(index)].width = largeur
