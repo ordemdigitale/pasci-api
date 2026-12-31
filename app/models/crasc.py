@@ -314,7 +314,7 @@ class OscModificationRequest(SQLModel, table=True):
   __tablename__ = "osc_modification_request"
 
   id: Optional[int] = Field(default=None, primary_key=True)
-  osc_id: int = Field(foreign_key="osc.id", nullable=False, index=True, ondelete="CASCADE")
+  osc_id: int = Field(foreign_key="osc.id", nullable=False, index=True)
   osc: Optional[Osc] = Relationship(back_populates="modification_requests")
   status: str = Field(default="en_attente", nullable=False, max_length=30, index=True)
   changes: Dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
