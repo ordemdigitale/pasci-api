@@ -39,6 +39,12 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    # Date de dernière connexion : sans elle, le tableau de bord ne peut pas
+    # distinguer un compte réellement utilisé d'un compte dormant.
+    user.last_login = datetime.now(timezone.utc)
+    db.add(user)
+    await db.commit()
+
     # Convert user.id (which is a UUID object) to a string using str()
     user_id_str = str(user.id)
     access_token = create_access_token(data={"sub": user_id_str})

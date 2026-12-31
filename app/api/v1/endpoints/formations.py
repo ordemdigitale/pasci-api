@@ -41,7 +41,7 @@ from app.services.email import (
     send_paiement_rejete,
 )
 from app.core.config import settings
-from pydantic import BaseModel as PydanticBaseModel
+from pydantic import BaseModel as PydanticBaseModel, Field as PydanticField
 
 
 class SoumettreTransactionBody(PydanticBaseModel):
@@ -535,6 +535,19 @@ async def _limiter_epinglees(db: AsyncSession, formation: Formation) -> None:
         ancienne.is_pinned = False
 
 
+def _places(valeur: Optional[str], libelle: str) -> Optional[int]:
+    """Quota de places saisi dans le formulaire ; vide = pas de limite."""
+    if valeur is None or not str(valeur).strip():
+        return None
+    try:
+        nombre = int(str(valeur).strip())
+    except ValueError:
+        nombre = -1
+    if nombre < 0:
+        raise HTTPException(status_code=422, detail=f"{libelle} doit être un nombre entier de places.")
+    return nombre
+
+
 def _duree_heures(valeur: Optional[str]) -> Optional[float]:
     """Durée saisie dans le formulaire (« 12 », « 2,5 ») ; vide = non précisée."""
     if valeur is None or not valeur.strip():
@@ -558,6 +571,8 @@ async def create_formation(
     end_date: Optional[str] = Form(None),
     registration_deadline: Optional[str] = Form(None),
     max_participants: Optional[int] = Form(None),
+    max_presentiel: Optional[str] = Form(None, description="Places en présentiel ; vide = pas de limite"),
+    max_en_ligne: Optional[str] = Form(None, description="Places en ligne ; vide = pas de limite"),
     registration_link: Optional[str] = Form(None),
     materials_link: Optional[str] = Form(None),
     is_published: bool = Form(False),
@@ -686,6 +701,8 @@ async def create_formation(
             end_date=end_date_parsed,
             registration_deadline=registration_deadline_parsed,
             max_participants=max_participants,
+            max_presentiel=_places(max_presentiel, "Le nombre de places en présentiel"),
+            max_en_ligne=_places(max_en_ligne, "Le nombre de places en ligne"),
             registration_link=registration_link,
             materials_link=materials_link,
             is_published=is_published,
@@ -897,6 +914,8 @@ async def get_formation_update_form(
     end_date: Optional[str] = Form(None),
     registration_deadline: Optional[str] = Form(None),
     max_participants: Optional[int] = Form(None),
+    max_presentiel: Optional[str] = Form(None),
+    max_en_ligne: Optional[str] = Form(None),
     current_participants: Optional[int] = Form(None),
     registration_link: Optional[str] = Form(None),
     materials_link: Optional[str] = Form(None),
@@ -946,6 +965,10 @@ async def get_formation_update_form(
     
     if max_participants is not None:
         update_dict["max_participants"] = max_participants
+    if max_presentiel is not None:
+        update_dict["max_presentiel"] = _places(max_presentiel, "Le nombre de places en présentiel")
+    if max_en_ligne is not None:
+        update_dict["max_en_ligne"] = _places(max_en_ligne, "Le nombre de places en ligne")
     
     if current_participants is not None:
         update_dict["current_participants"] = current_participants
@@ -1472,6 +1495,118 @@ async def check_inscription(
     }
 
 
+# ── Modification groupée ─────────────────────────────────────────────────
+
+class ModificationGroupee(PydanticBaseModel):
+    """
+    Même valeur appliquée d'un coup à plusieurs formations.
+
+    Seuls les champs présents dans `modifications` sont écrits : on peut donc
+    ne reprendre qu'une partie du contenu (la catégorie, le mode, le document
+    délivré…) sans toucher au reste de chaque fiche.
+    """
+
+    formation_ids: List[int] = PydanticField(default_factory=list)
+    toutes: bool = False
+    modifications: dict = PydanticField(default_factory=dict)
+
+
+# Champs modifiables en groupe : ceux qui se partagent d'une formation à
+# l'autre. Titre, slug, description et contenu pédagogique en sont exclus,
+# ils sont propres à chaque fiche.
+CHAMPS_GROUPES = {
+    "categorie": str,
+    "rubrique_id": int,
+    "trainer": str,
+    "location": str,
+    "mode": str,
+    "document_delivre": str,
+    "duree_heures": float,
+    "note_minimale": int,
+    "max_participants": int,
+    "max_presentiel": int,
+    "max_en_ligne": int,
+    "lien_visio": str,
+    "type": str,
+    "price": float,
+    "is_published": bool,
+    "is_pinned": bool,
+    "tous_crasc": bool,
+    "statut_publication": str,
+}
+
+
+@formations_router.patch("/admin/groupe")
+async def modifier_formations_en_groupe(
+    data: ModificationGroupee,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff_user),
+) -> dict:
+    """
+    Applique les mêmes valeurs à plusieurs formations à la fois.
+
+    `toutes` reprend toutes les formations visibles par le compte ; sinon la
+    sélection est donnée par `formation_ids`. Un administrateur de CRASC ne
+    modifie que les formations de son CRASC.
+    """
+    inconnus = [c for c in data.modifications if c not in CHAMPS_GROUPES]
+    if inconnus:
+        raise HTTPException(status_code=422, detail=f"Champs non modifiables en groupe : {', '.join(inconnus)}")
+    if not data.modifications:
+        raise HTTPException(status_code=400, detail="Choisissez au moins un champ à appliquer.")
+    if not data.toutes and not data.formation_ids:
+        raise HTTPException(status_code=400, detail="Sélectionnez au moins une formation.")
+
+    requete = select(Formation)
+    if not data.toutes:
+        requete = requete.where(Formation.id.in_(data.formation_ids))
+    if not current_user.is_superuser and current_user.crasc_id:
+        requete = requete.where(Formation.crasc_id == current_user.crasc_id)
+    formations = (await db.execute(requete)).scalars().all()
+    if not formations:
+        raise HTTPException(status_code=404, detail="Aucune formation correspondante.")
+
+    # L'épinglage reste réservé au superutilisateur, comme à l'unité
+    valeurs = dict(data.modifications)
+    if not current_user.is_superuser:
+        valeurs.pop("is_pinned", None)
+        valeurs.pop("tous_crasc", None)
+
+    for formation in formations:
+        for champ, valeur in valeurs.items():
+            setattr(formation, champ, None if valeur in ("", None) else CHAMPS_GROUPES[champ](valeur))
+        formation.updated_at = datetime.now(timezone.utc)
+
+    await db.commit()
+
+    await journaliser(
+        db, current_user, action="formations_modifiees_en_groupe",
+        cible_type="formation", cible_id="", cible_libelle=f"{len(formations)} formation(s)",
+        details=" · ".join(f"{c} = {v}" for c, v in valeurs.items()),
+    )
+    return {"modifiees": len(formations), "champs": sorted(valeurs)}
+
+
+@formations_router.get("/{formation_slug}/places")
+async def places_formation(formation_slug: str, db: AsyncSession = Depends(get_db)) -> dict:
+    """
+    Places restantes par mode, pour que le formulaire d'inscription n'affiche
+    que les modes encore ouverts. Une formation hybride dont le présentiel est
+    complet ne propose plus que la participation en ligne.
+    """
+    formation = (await db.execute(select(Formation).where(Formation.slug == formation_slug))).scalar_one_or_none()
+    if not formation:
+        raise HTTPException(status_code=404, detail="Formation non trouvée.")
+    detail = await formation_acces.places_par_mode(db, formation)
+    return {
+        "mode": formation.mode,
+        "presentiel": detail["presentiel"],
+        "en_ligne": detail["en_ligne"],
+        "modes_ouverts": [m for m in formation_acces.MODES_PARTICIPATION if detail[m]["ouvert"]],
+        "complet": formation.is_full or not any(detail[m]["ouvert"] for m in formation_acces.MODES_PARTICIPATION),
+    }
+
+
 @formations_router.post("/{formation_slug}/inscrire", response_model=FormationInscriptionRead, status_code=status.HTTP_201_CREATED)
 async def inscrire_participant(
     formation_slug: str,
@@ -1506,6 +1641,29 @@ async def inscrire_participant(
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="Cet email est déjà inscrit à cette formation.")
 
+    # Mode suivi : imposé par la formation, choisi par le participant si
+    # elle est hybride. Un mode dont le quota est atteint n'est plus proposé.
+    places = await formation_acces.places_par_mode(db, formation)
+    if formation.mode == "hybride":
+        mode_participation = data.mode_participation
+        if not mode_participation:
+            # Sans choix explicite, on retombe sur le seul mode encore ouvert
+            ouverts = [m for m in formation_acces.MODES_PARTICIPATION if places[m]["ouvert"]]
+            if len(ouverts) != 1:
+                raise HTTPException(status_code=400, detail="Choisissez le présentiel ou la participation en ligne.")
+            mode_participation = ouverts[0]
+        if formation_acces.mode_complet(places, mode_participation):
+            detail = (
+                "Les places en présentiel sont épuisées : inscrivez-vous en ligne."
+                if mode_participation == "presentiel"
+                else "Les places en ligne sont épuisées."
+            )
+            raise HTTPException(status_code=400, detail=detail)
+    else:
+        mode_participation = formation.mode if formation.mode in formation_acces.MODES_PARTICIPATION else None
+        if mode_participation and formation_acces.mode_complet(places, mode_participation):
+            raise HTTPException(status_code=400, detail="Formation complète.")
+
     payment_status = "gratuite" if formation.type == "gratuite" else "pending"
 
     participant_name = data.participant_name or f"{data.participant_nom} {data.participant_prenoms}".strip()
@@ -1521,6 +1679,7 @@ async def inscrire_participant(
         organisation=(data.organisation or "").strip() or None,
         zone_crasc=data.zone_crasc,
         residence=data.residence,
+        mode_participation=mode_participation,
         payment_status=payment_status,
         payment_amount=formation.price if formation.type == "payante" else None,
     )
@@ -1531,6 +1690,14 @@ async def inscrire_participant(
     if formation.type == "gratuite":
         formation.current_participants += 1
         if formation.max_participants and formation.current_participants >= formation.max_participants:
+            formation.is_full = True
+
+    await db.flush()
+    # Quotas par mode : la formation est complète quand plus aucun mode
+    # proposé n'a de place.
+    if formation.max_presentiel is not None or formation.max_en_ligne is not None:
+        restant = await formation_acces.places_par_mode(db, formation)
+        if not any(restant[m]["ouvert"] for m in formation_acces.MODES_PARTICIPATION):
             formation.is_full = True
 
     await db.commit()

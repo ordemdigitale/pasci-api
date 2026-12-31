@@ -83,6 +83,9 @@ class UserService:
      if "expert_pole_ids" in update_data:
         ids = update_data.pop("expert_pole_ids") or []
         user.expert_poles = json.dumps(sorted(set(ids))) if ids else None
+     if "bailleur_pole_ids" in update_data:
+        ids = update_data.pop("bailleur_pole_ids") or []
+        user.bailleur_poles = json.dumps(sorted(set(ids))) if ids else None
      for field, value in update_data.items():
         setattr(user, field, value)
 

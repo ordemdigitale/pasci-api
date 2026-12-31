@@ -56,6 +56,8 @@ class UserRead(BaseModel):
   is_redacteur: bool
   is_expert: bool = False
   expert_pole_ids: List[int] = []
+  is_bailleur: bool = False
+  bailleur_pole_ids: List[int] = []
   crasc_id: Optional[int]
   osc_id: Optional[int] = None
   date_joined: datetime
@@ -98,6 +100,8 @@ class UserUpdateAdmin(BaseModel):
   is_redacteur: Optional[bool] = None
   is_expert: Optional[bool] = None
   expert_pole_ids: Optional[List[int]] = None
+  is_bailleur: Optional[bool] = None
+  bailleur_pole_ids: Optional[List[int]] = None
   crasc_id: Optional[int] = None
   osc_id: Optional[int] = None
   avatar: Optional[str] = None

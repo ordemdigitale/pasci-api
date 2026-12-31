@@ -23,6 +23,8 @@ class MessageGroupe(SQLModel, table=True):
     # pôle, task force) : permet de rejouer ou d'auditer un envoi.
     criteres: Optional[str] = Field(default=None, sa_column=Column(TEXT, nullable=True))
     lien: Optional[str] = Field(default=None, max_length=500)
+    # Pièces jointes sérialisées en JSON : [{"nom", "chemin", "taille"}]
+    pieces_jointes: Optional[str] = Field(default=None, sa_column=Column(TEXT, nullable=True))
 
     nb_destinataires: int = Field(default=0)
     nb_emails: int = Field(default=0)

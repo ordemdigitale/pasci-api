@@ -81,6 +81,8 @@ class FormationInscriptionCreate(BaseModel):
     zone_crasc: Optional[str] = Field(default=None, max_length=50)
     # resident : habite la ville où se tient la formation ; sinon non_resident
     residence: Optional[Literal["resident", "non_resident"]] = None
+    # Mode suivi : obligatoire pour une formation hybride, déduit sinon
+    mode_participation: Optional[Literal["presentiel", "en_ligne"]] = None
     # Compat backward : si fourni directement
     participant_name: Optional[str] = None
 
@@ -112,6 +114,7 @@ class FormationInscriptionRead(BaseModel):
     organisation: Optional[str] = None
     zone_crasc: Optional[str] = None
     residence: Optional[str] = None
+    mode_participation: Optional[str] = None
     is_completed: bool
     completed_at: Optional[datetime] = None
     certificate_issued: bool
@@ -189,6 +192,9 @@ class FormationBase(BaseModel):
     end_date: Optional[datetime] = None
     registration_deadline: Optional[datetime] = None
     max_participants: Optional[int] = Field(None, ge=1)
+    # Formation hybride : quota distinct par mode
+    max_presentiel: Optional[int] = Field(None, ge=0)
+    max_en_ligne: Optional[int] = Field(None, ge=0)
     registration_link: Optional[str] = Field(None, max_length=500)
     materials_link: Optional[str] = Field(None, max_length=500)
     is_published: bool = False
@@ -222,6 +228,8 @@ class FormationUpdate(BaseModel):
     end_date: Optional[datetime] = None
     registration_deadline: Optional[datetime] = None
     max_participants: Optional[int] = Field(None, ge=1)
+    max_presentiel: Optional[int] = Field(None, ge=0)
+    max_en_ligne: Optional[int] = Field(None, ge=0)
     current_participants: Optional[int] = Field(None, ge=0)
     registration_link: Optional[str] = Field(None, max_length=500)
     materials_link: Optional[str] = Field(None, max_length=500)

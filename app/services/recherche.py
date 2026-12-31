@@ -42,6 +42,37 @@ def normaliser(valeur: Optional[str]) -> str:
     return re.sub(r"\s+", " ", texte).strip()
 
 
+def _mieux_ecrit(candidat: str, actuel: str) -> bool:
+    """Entre deux écritures d'un même libellé, garde la mieux formée : accentuée, puis capitalisée."""
+    def accents(valeur: str) -> int:
+        return sum(1 for c in unicodedata.normalize("NFD", valeur) if unicodedata.category(c) == "Mn")
+
+    if accents(candidat) != accents(actuel):
+        return accents(candidat) > accents(actuel)
+    if candidat[:1].isupper() != actuel[:1].isupper():
+        return candidat[:1].isupper()
+    return False
+
+
+def libelles_uniques(valeurs) -> list:
+    """
+    Dédoublonne des libellés saisis librement : « Éducation », « education »
+    et « Education  » ne comptent que pour une seule valeur. Les listes
+    déroulantes de la recherche et les compteurs « domaines couverts » ne
+    comptaient jusqu'ici que des chaînes distinctes, d'où des doublons.
+    """
+    retenus: dict = {}
+    for brut in valeurs:
+        libelle = (brut or "").strip()
+        cle = normaliser(libelle)
+        if not cle:
+            continue
+        actuel = retenus.get(cle)
+        if actuel is None or _mieux_ecrit(libelle, actuel):
+            retenus[cle] = libelle
+    return sorted(retenus.values(), key=normaliser)
+
+
 def sans_accents(colonne):
     """Expression SQL : la colonne en minuscules, sans accents ni ponctuation."""
     return func.btrim(

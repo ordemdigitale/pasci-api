@@ -783,6 +783,20 @@ _MESSAGE_GROUPE = """
             </table>
             {% endif %}
 
+            {% if pieces_jointes %}
+            <div style="margin:0 0 28px;border:1px solid #e5e7eb;border-radius:8px;padding:16px;">
+              <p style="margin:0 0 10px;color:#1a1a1a;font-size:14px;font-weight:700;">
+                Pièce{{ 's' if pieces_jointes|length > 1 else '' }} jointe{{ 's' if pieces_jointes|length > 1 else '' }}
+              </p>
+              {% for piece in pieces_jointes %}
+              <p style="margin:0 0 6px;font-size:14px;">
+                <a href="{{ piece.url }}" style="color:#E05017;text-decoration:none;font-weight:600;">{{ piece.nom | e }}</a>
+                <span style="color:#999;font-size:12px;"> — {{ piece.taille }}</span>
+              </p>
+              {% endfor %}
+            </div>
+            {% endif %}
+
             <p style="margin:0;color:#999;font-size:12px;border-top:1px solid #eee;padding-top:20px;">
               {% if auteur %}Message envoyé par {{ auteur | e }} — équipe PdoC.<br>{% endif %}
               © {{ year }} PdoC — Plateforme Digitale de la Société Civile
@@ -797,6 +811,12 @@ _MESSAGE_GROUPE = """
 """
 
 
+def _taille_lisible(octets: int) -> str:
+    if octets >= 1024 * 1024:
+        return f"{octets / (1024 * 1024):.1f} Mo".replace(".", ",")
+    return f"{max(1, octets // 1024)} Ko"
+
+
 async def send_message_groupe(
     *,
     destinataire: str,
@@ -805,8 +825,21 @@ async def send_message_groupe(
     nom_destinataire: Optional[str] = None,
     lien: Optional[str] = None,
     auteur: Optional[str] = None,
+    pieces_jointes: Optional[list] = None,
 ) -> None:
-    """Message adressé à une sélection d'OSC ou de PTF depuis le back-office."""
+    """
+    Message adressé à une sélection de destinataires depuis le back-office.
+
+    Les pièces jointes ne voyagent pas dans l'email : elles sont proposées en
+    téléchargement, ce qui évite de dégrader la réputation d'expédition de la
+    plateforme avec des fichiers lourds envoyés en nombre.
+    """
+    pieces = [
+        {"nom": p.get("nom") or "Document", "url": p.get("url") or "",
+         "taille": _taille_lisible(int(p.get("taille") or 0))}
+        for p in (pieces_jointes or [])
+        if p.get("url")
+    ]
     html = _render(
         _MESSAGE_GROUPE,
         objet=objet,
@@ -814,6 +847,7 @@ async def send_message_groupe(
         nom_destinataire=nom_destinataire or "",
         lien=lien or "",
         auteur=auteur or "",
+        pieces_jointes=pieces,
     )
     await _send(to=destinataire, subject=objet, html=html, reply_to=settings.ADMIN_EMAIL)
 

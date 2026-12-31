@@ -7,7 +7,10 @@ endpoints (une seule définition, pour qu'aucun écran ne s'en écarte) :
   inscription gratuite ou paiement validé. Un paiement « en attente » ou
   « soumis » (code Wave / Orange en cours de vérification) ne donne pas accès ;
 - certificat : toutes les leçons suivies ET, si la formation comporte une
-  évaluation finale, une tentative réussie (score >= note minimale).
+  évaluation finale, une tentative réussie (score >= note minimale). Un
+  certificat ou un diplôme ne s'obtient que par l'évaluation : sans question
+  enregistrée, aucun n'est délivré. Une attestation de participation reste
+  acquise en suivant les leçons.
 """
 from datetime import datetime
 from typing import Optional
@@ -90,6 +93,50 @@ async def progression(db: AsyncSession, formation_id: int, inscription_id: int) 
     return vues, total
 
 
+MODES_PARTICIPATION = ("presentiel", "en_ligne")
+
+
+async def places_par_mode(db: AsyncSession, formation: Formation) -> dict:
+    """
+    Places prises et restantes pour chaque mode d'une formation.
+
+    Une formation hybride peut fixer un quota distinct en présentiel et en
+    ligne. Quand le présentiel est complet, il n'est plus proposé et seule
+    l'inscription en ligne reste ouverte ; quand les deux quotas sont
+    atteints, la formation est complète. Une formation qui ne fixe aucun
+    quota par mode reste pilotée par `max_participants`.
+    """
+    pris = {m: 0 for m in MODES_PARTICIPATION}
+    lignes = (await db.execute(
+        select(FormationInscription.mode_participation, func.count(FormationInscription.id))
+        .where(FormationInscription.formation_id == formation.id)
+        .group_by(FormationInscription.mode_participation)
+    )).all()
+    for mode, nombre in lignes:
+        if mode in pris:
+            pris[mode] = nombre
+
+    maxima = {"presentiel": formation.max_presentiel, "en_ligne": formation.max_en_ligne}
+    detail = {}
+    for mode in MODES_PARTICIPATION:
+        maximum = maxima[mode]
+        propose = formation.mode == "hybride" or formation.mode == mode
+        restantes = None if maximum is None else max(0, maximum - pris[mode])
+        detail[mode] = {
+            "maximum": maximum,
+            "pris": pris[mode],
+            "restantes": restantes,
+            # Un mode non proposé par la formation, ou dont le quota est
+            # atteint, disparaît du formulaire d'inscription.
+            "ouvert": bool(propose and (restantes is None or restantes > 0)),
+        }
+    return detail
+
+
+def mode_complet(detail: dict, mode: str) -> bool:
+    return not detail.get(mode, {}).get("ouvert", False)
+
+
 async def nombre_questions(db: AsyncSession, formation_id: int) -> int:
     return (await db.execute(
         select(func.count(FormationQuestion.id)).where(FormationQuestion.formation_id == formation_id)
@@ -126,6 +173,12 @@ async def delivrer_certificat_si_eligible(
     if total == 0 and nb_q == 0:
         return None
     if not lecons_ok:
+        return None
+    # Un certificat (ou un diplôme) s'obtient par l'évaluation : tant que la
+    # formation n'a aucune question, rien n'est délivré. Une attestation de
+    # participation, elle, reste acquise en suivant les leçons.
+    exige_evaluation = (formation.document_delivre or "") in ("certificat", "diplome")
+    if exige_evaluation and nb_q == 0:
         return None
     if nb_q > 0 and not await evaluation_reussie(db, inscription.id):
         return None

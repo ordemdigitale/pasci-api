@@ -388,6 +388,8 @@ class CrascVideo(SQLModel, table=True):
   id: Optional[int] = Field(default=None, primary_key=True)
   crasc_id: int = Field(foreign_key="crasc.id", ondelete="CASCADE", nullable=False)
   crasc: Optional[Crasc] = Relationship(back_populates="videos")
+  # OSC dont la vidéo rend compte de l'activité (même raison que l'agenda)
+  osc_id: Optional[int] = Field(default=None, nullable=True, foreign_key="osc.id", ondelete="SET NULL")
   titre: str = Field(max_length=200, nullable=False)
   url: str = Field(max_length=500, nullable=False)
   description: Optional[str] = Field(default=None, sa_column=Column(TEXT, nullable=True))
@@ -420,6 +422,10 @@ class Evenement(SQLModel, table=True):
 
   crasc_id: Optional[int] = Field(default=None, nullable=True, foreign_key="crasc.id", ondelete="CASCADE")
   crasc: Optional[Crasc] = Relationship(back_populates="evenements")
+  # OSC dont l'événement annonce l'activité : l'agenda appartient au CRASC,
+  # mais une annonce est portée par une organisation. Sans ce rattachement,
+  # impossible de compter les activités annoncées par chaque OSC.
+  osc_id: Optional[int] = Field(default=None, nullable=True, foreign_key="osc.id", ondelete="SET NULL")
 
   id: Optional[int] = Field(default=None, primary_key=True)
   created_at: datetime = Field(

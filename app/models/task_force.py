@@ -23,5 +23,10 @@ class TaskForce(SQLModel, table=True):
     slug: str = Field(max_length=200, unique=True, index=True)
     thematique: str = Field(max_length=200)
     description: Optional[str] = Field(default=None, sa_column=Column(TEXT, nullable=True))
+    # Mêmes champs que la task force des OSC (app/models/forum.py, TaskForceOsc) :
+    # zone couverte et pôle de rattachement, pour que les deux volets se
+    # décrivent et se filtrent de la même façon.
+    zone: Optional[str] = Field(default=None, max_length=50, index=True)
+    pole_id: Optional[int] = Field(default=None, foreign_key="pole_concertation.id", ondelete="SET NULL")
     ordre: int = Field(default=0)
     actif: bool = Field(default=True)

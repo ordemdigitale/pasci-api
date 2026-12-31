@@ -511,12 +511,15 @@ class CrascVideoCreate(BaseModel):
   url: str
   description: Optional[str] = None
   ordre: int = 0
+  # OSC dont la vidéo rend compte de l'activité (compte pour son dynamisme)
+  osc_id: Optional[int] = None
 
 class CrascVideoUpdate(BaseModel):
   titre: Optional[str] = None
   url: Optional[str] = None
   description: Optional[str] = None
   ordre: Optional[int] = None
+  osc_id: Optional[int] = None
 
 class CrascVideoRead(BaseModel):
   id: int
@@ -526,6 +529,7 @@ class CrascVideoRead(BaseModel):
   description: Optional[str] = None
   ordre: int = 0
   statut_publication: str = "publie"
+  osc_id: Optional[int] = None
   created_at: Optional[datetime] = None
   class Config:
     from_attributes = True
@@ -540,6 +544,8 @@ class EvenementBase(BaseModel):
   lieu: Optional[str] = None
   statut: EvenementStatut = "en_cours"
   crasc_id: Optional[int] = None
+  # OSC dont l'événement annonce l'activité (compte pour son dynamisme)
+  osc_id: Optional[int] = None
 
 class EvenementCreate(EvenementBase):
   pass
@@ -558,3 +564,4 @@ class EvenementUpdate(BaseModel):
   lieu: Optional[str] = None
   statut: Optional[EvenementStatut] = None
   crasc_id: Optional[int] = None
+  osc_id: Optional[int] = None

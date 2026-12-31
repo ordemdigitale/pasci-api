@@ -24,6 +24,18 @@ class CriteresDestinataires(BaseModel):
     task_force_ids: List[int] = []
     # Partenaires techniques et financiers, par catégorie (bailleurs, agences…)
     ptf_categories: List[str] = []
+    # OSC choisies une à une : elles s'ajoutent (OU) au résultat des critères,
+    # ce qui permet aussi de n'écrire qu'à une poignée d'organisations
+    osc_ids: List[int] = []
+    # Publics qui ne sont ni des OSC ni des PTF, chacun s'ajoutant (OU) :
+    # inscrits à une formation, candidats au bénévolat, personnes ayant écrit
+    # au contact pour un motif donné.
+    formation_ids: List[int] = []
+    volontaire_domaines: List[str] = []
+    tous_les_volontaires: bool = False
+    contact_motifs: List[str] = []
+    # « Emails associés » : adresses hors plateforme (formateurs, PTF, presse…)
+    emails_associes: List[str] = []
     # Garde-fou : viser toute la plateforme doit être explicite
     toutes_les_osc: bool = False
     tous_les_ptf: bool = False
@@ -32,8 +44,18 @@ class CriteresDestinataires(BaseModel):
 class DestinataireApercu(BaseModel):
     nom: str
     email: Optional[str] = None
-    type: str  # osc | ptf
+    # osc | ptf | formation | volontaire | contact | associe
+    type: str
     a_un_compte: bool = False
+
+
+class PieceJointeMessage(BaseModel):
+    """Fichier déposé puis proposé en téléchargement dans le message."""
+
+    nom: str = Field(max_length=255)
+    chemin: str = Field(max_length=500)
+    taille: int = 0
+    url: Optional[str] = None
 
 
 class ApercuDestinataires(BaseModel):
@@ -48,6 +70,7 @@ class MessageGroupeCreate(BaseModel):
     objet: str = Field(min_length=1, max_length=200)
     message: str = Field(min_length=1)
     lien: Optional[str] = Field(default=None, max_length=500)
+    pieces_jointes: List[PieceJointeMessage] = []
     criteres: CriteresDestinataires
 
 
@@ -57,6 +80,7 @@ class MessageGroupeRead(BaseModel):
     message: str
     criteres: Optional[str] = None
     lien: Optional[str] = None
+    pieces_jointes: Optional[str] = None
     nb_destinataires: int
     nb_emails: int
     nb_notifications: int
@@ -74,10 +98,22 @@ class OptionCritere(BaseModel):
     nombre: Optional[int] = None
 
 
+class OscChoisissable(BaseModel):
+    """OSC proposée à la sélection nominative dans l'écran d'envoi."""
+
+    id: int
+    nom: str
+    crasc: Optional[str] = None
+    email: Optional[str] = None
+
+
 class CriteresDisponibles(BaseModel):
     """Valeurs proposées dans l'écran d'envoi, avec le nombre d'OSC concernées."""
 
     crasc: List[OptionCritere] = []
+    formations: List[OptionCritere] = []
+    volontaire_domaines: List[OptionCritere] = []
+    contact_motifs: List[OptionCritere] = []
     types_osc: List[OptionCritere] = []
     categories: List[OptionCritere] = []
     regions: List[OptionCritere] = []

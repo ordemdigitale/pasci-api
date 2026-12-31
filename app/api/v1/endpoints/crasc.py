@@ -59,8 +59,11 @@ from app.models.forum import PoleConcertation
 from app.services.email import send_crasc_contact, send_welcome_osc
 from app.services.file_uploads import save_formalisation_file, save_supporting_document
 from app.services.rattachement import rattacher_osc
-from app.services.osc_autoevaluation import BAREME, COULEUR_HEX, TRANCHES_COULEUR, expression_score_sql
-from app.services.recherche import contient, egal, normaliser
+from app.services.osc_autoevaluation import BAREME, COULEUR_HEX, TRANCHES_COULEUR, calculer_score_autoevaluation, expression_score_sql
+from app.services.recherche import contient, egal, libelles_uniques, normaliser
+from app.services import osc_dynamisme, osc_historique, osc_ocd
+from app.models.osc_historique import OscEvaluationOcd
+from pydantic import BaseModel as PydanticBaseModel, Field as PydanticFieldOcd
 from app.services.journal import journaliser
 from app.services.osc_etiquettes import CATEGORIE_SYNONYMES, TERMES_FAITIERE, filtre_categorie, filtre_faitiere
 
@@ -150,6 +153,18 @@ def _save_osc_thumbnail(thumbnail: Optional[UploadFile]) -> Optional[str]:
     return filename
 
 
+def _toucher_osc(osc: Osc) -> None:
+    """
+    Date de dernière modification de la fiche OSC.
+
+    `updated_at` porte bien `onupdate`, mais celui-ci ne se déclenche que si
+    une **colonne** de la table change : rattacher l'OSC à un autre pôle,
+    la masquer ou la valider ne touchait aucune colonne de `osc` et la date
+    restait figée. On l'écrit donc explicitement à chaque modification.
+    """
+    osc.updated_at = datetime.now(timezone.utc)
+
+
 async def _apply_osc_changes(
     osc: Osc,
     changes: dict,
@@ -186,6 +201,9 @@ async def _apply_osc_changes(
             osc.poles = list(poles_result.scalars().all())
         else:
             osc.poles = []
+
+    _toucher_osc(osc)
+    await osc_historique.enregistrer_changements(db, osc, current_user)
 
 
 # ─────────────────────────── CRASC ───────────────────────────
@@ -1298,6 +1316,191 @@ async def exporter_osc(
     )
 
 
+@crasc_router.get("/osc/{osc_slug}/historique", status_code=status.HTTP_200_OK)
+async def historique_osc(
+    osc_slug: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_redacteur_crasc_or_staff),
+):
+    """
+    Fiche de suivi d'une OSC pour le back-office :
+
+    - **publications** : ses actualités et les activités annoncées en son nom ;
+    - **bonnes_pratiques** : chaque élément du barème, son état, depuis quand,
+      et le signalement « manquant » ou « non mis à jour » ;
+    - **notation** : le barème sur 20 points et le score de dynamisme.
+    """
+    osc = (await db.execute(select(Osc).where(Osc.slug == osc_slug))).scalar_one_or_none()
+    if not osc:
+        raise HTTPException(status_code=404, detail="OSC non trouvée")
+    if not current_user.is_superuser and current_user.crasc_id and osc.crasc_id != current_user.crasc_id:
+        raise HTTPException(status_code=403, detail="Cette OSC n'est pas rattachée à votre CRASC.")
+
+    pratiques = await osc_historique.bonnes_pratiques(db, osc)
+    return {
+        "osc": {"id": osc.id, "nom": osc.name, "slug": osc.slug},
+        "publications": await osc_historique.publications(db, osc),
+        "bonnes_pratiques": pratiques,
+        "a_signaler": [p["libelle"] for p in pratiques if p["signalement"]],
+        "notation": {
+            "bareme": {
+                # `score_autoevaluation` est calculé par le schéma de lecture ;
+                # ici on part du modèle, donc on appelle le service directement.
+                "score": calculer_score_autoevaluation(
+                    osc.type_document_formalisation, osc.existence_siege, osc.manuel_procedures,
+                    osc.plan_action, osc.rapports_annuels, osc.adhesion_crasc, osc.adhesion_crasc_statut,
+                ),
+                "maximum": 20,
+            },
+            "dynamisme": await osc_dynamisme.calculer(db, osc),
+        },
+    }
+
+
+# ── Formulaire OCD : diagnostic des capacités organisationnelles ──────────
+
+class EvaluationOcdEcriture(PydanticBaseModel):
+    """Saisie ou mise à jour d'un diagnostic OCD."""
+
+    reponses: dict = PydanticFieldOcd(default_factory=dict)
+    commentaire: Optional[str] = None
+    recommandations: Optional[str] = None
+    date_evaluation: Optional[datetime] = None
+    statut: Literal["brouillon", "validee"] = "brouillon"
+
+
+def _evaluation_lue(evaluation: OscEvaluationOcd) -> dict:
+    reponses = json.loads(evaluation.reponses) if evaluation.reponses else {}
+    return {
+        "id": evaluation.id,
+        "osc_id": evaluation.osc_id,
+        "statut": evaluation.statut,
+        "date_evaluation": evaluation.date_evaluation,
+        "reponses": reponses,
+        "commentaire": evaluation.commentaire,
+        "recommandations": evaluation.recommandations,
+        "evaluateur_nom": evaluation.evaluateur_nom,
+        "created_at": evaluation.created_at,
+        "updated_at": evaluation.updated_at,
+        "restitution": osc_ocd.restitution(reponses),
+    }
+
+
+async def _osc_du_compte(db: AsyncSession, osc_slug: str, current_user: User) -> Osc:
+    osc = (await db.execute(select(Osc).where(Osc.slug == osc_slug))).scalar_one_or_none()
+    if not osc:
+        raise HTTPException(status_code=404, detail="OSC non trouvée")
+    if not current_user.is_superuser and current_user.crasc_id and osc.crasc_id != current_user.crasc_id:
+        raise HTTPException(status_code=403, detail="Cette OSC n'est pas rattachée à votre CRASC.")
+    return osc
+
+
+@crasc_router.get("/osc/ocd/referentiel", status_code=status.HTTP_200_OK)
+async def referentiel_ocd() -> dict:
+    """Les six domaines, leurs trente questions, l'échelle de cotation et les niveaux."""
+    return {
+        "domaines": osc_ocd.REFERENTIEL,
+        "echelle": osc_ocd.ECHELLE,
+        "niveaux": osc_ocd.NIVEAUX,
+        "questions": osc_ocd.TOTAL_QUESTIONS,
+        "score_maximum": osc_ocd.SCORE_MAXIMUM,
+    }
+
+
+@crasc_router.get("/osc/{osc_slug}/ocd", status_code=status.HTTP_200_OK)
+async def lister_evaluations_ocd(
+    osc_slug: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_redacteur_crasc_or_staff),
+) -> List[dict]:
+    """Diagnostics OCD de l'OSC, du plus récent au plus ancien."""
+    osc = await _osc_du_compte(db, osc_slug, current_user)
+    evaluations = (await db.execute(
+        select(OscEvaluationOcd).where(OscEvaluationOcd.osc_id == osc.id)
+        .order_by(OscEvaluationOcd.created_at.desc())
+    )).scalars().all()
+    return [_evaluation_lue(e) for e in evaluations]
+
+
+@crasc_router.post("/osc/{osc_slug}/ocd", status_code=status.HTTP_201_CREATED)
+async def creer_evaluation_ocd(
+    osc_slug: str,
+    payload: EvaluationOcdEcriture,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff_user),
+) -> dict:
+    """Enregistre un nouveau diagnostic OCD pour l'OSC."""
+    osc = await _osc_du_compte(db, osc_slug, current_user)
+    reponses = osc_ocd.nettoyer_reponses(payload.reponses)
+    resultat = osc_ocd.restitution(reponses)
+    evaluation = OscEvaluationOcd(
+        osc_id=osc.id,
+        statut=payload.statut,
+        date_evaluation=payload.date_evaluation or datetime.now(timezone.utc),
+        reponses=json.dumps(reponses, ensure_ascii=False),
+        score=resultat["score"],
+        pourcentage=resultat["pourcentage"],
+        commentaire=(payload.commentaire or "").strip() or None,
+        recommandations=(payload.recommandations or "").strip() or None,
+        evaluateur_id=current_user.id,
+        evaluateur_nom=current_user.full_name or current_user.email,
+    )
+    db.add(evaluation)
+    await db.commit()
+    await db.refresh(evaluation)
+    await journaliser(
+        db, current_user, action="osc_evaluation_ocd",
+        cible_type="osc", cible_id=str(osc.id), cible_libelle=osc.name,
+        details=f"{resultat['score']}/{resultat['maximum']} — {resultat['niveau']['libelle']}",
+    )
+    return _evaluation_lue(evaluation)
+
+
+@crasc_router.patch("/osc/ocd/{evaluation_id}", status_code=status.HTTP_200_OK)
+async def modifier_evaluation_ocd(
+    evaluation_id: int,
+    payload: EvaluationOcdEcriture,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff_user),
+) -> dict:
+    """Reprend un diagnostic : réponses, commentaire, recommandations, état."""
+    evaluation = await db.get(OscEvaluationOcd, evaluation_id)
+    if not evaluation:
+        raise HTTPException(status_code=404, detail="Évaluation introuvable.")
+    osc = await db.get(Osc, evaluation.osc_id)
+    if osc and not current_user.is_superuser and current_user.crasc_id and osc.crasc_id != current_user.crasc_id:
+        raise HTTPException(status_code=403, detail="Cette OSC n'est pas rattachée à votre CRASC.")
+
+    reponses = osc_ocd.nettoyer_reponses(payload.reponses)
+    resultat = osc_ocd.restitution(reponses)
+    evaluation.reponses = json.dumps(reponses, ensure_ascii=False)
+    evaluation.score = resultat["score"]
+    evaluation.pourcentage = resultat["pourcentage"]
+    evaluation.statut = payload.statut
+    evaluation.commentaire = (payload.commentaire or "").strip() or None
+    evaluation.recommandations = (payload.recommandations or "").strip() or None
+    if payload.date_evaluation:
+        evaluation.date_evaluation = payload.date_evaluation
+    evaluation.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(evaluation)
+    return _evaluation_lue(evaluation)
+
+
+@crasc_router.delete("/osc/ocd/{evaluation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def supprimer_evaluation_ocd(
+    evaluation_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff_user),
+):
+    evaluation = await db.get(OscEvaluationOcd, evaluation_id)
+    if not evaluation:
+        raise HTTPException(status_code=404, detail="Évaluation introuvable.")
+    await db.delete(evaluation)
+    await db.commit()
+    return None
+
+
 @crasc_router.get("/osc/filtres", status_code=status.HTTP_200_OK)
 async def get_osc_filtres(db: AsyncSession = Depends(get_db)):
     """
@@ -1311,7 +1514,7 @@ async def get_osc_filtres(db: AsyncSession = Depends(get_db)):
         resultat = await db.execute(
             select(colonne).where(*publiees, colonne.is_not(None), func.btrim(colonne) != "").distinct()
         )
-        return sorted({v.strip() for (v,) in resultat.all() if v and v.strip()}, key=lambda v: normaliser(v))
+        return libelles_uniques(v for (v,) in resultat.all())
 
     domaines = set()
     for nom in COLONNES_DOMAINES_OSC:
@@ -1331,7 +1534,7 @@ async def get_osc_filtres(db: AsyncSession = Depends(get_db)):
         "departements": await valeurs(Osc.departement),
         "sous_prefectures": await valeurs(Osc.sous_prefecture),
         "villes": await valeurs(Osc.ville),
-        "domaines": sorted(domaines, key=normaliser),
+        "domaines": libelles_uniques(domaines),
         "niveaux_couverture": await valeurs(Osc.niveau_couverture),
         "niveaux_regroupement": await valeurs(Osc.niveau_regroupement),
         "annees_creation": sorted(annees, reverse=True),
@@ -1816,6 +2019,9 @@ async def update_osc_with_form(
             new_slug = f"{base_slug}-{n}"
         osc.slug = new_slug
 
+    _toucher_osc(osc)
+    await osc_historique.enregistrer_changements(db, osc, current_user)
+
     try:
         await db.commit()
         await db.refresh(osc)
@@ -1854,6 +2060,7 @@ async def toggle_osc_visibility(
         raise HTTPException(status_code=404, detail=f"Osc {osc_slug} non trouvée.")
     check_crasc_ownership(current_user, osc.crasc_id)
     osc.is_visible = not osc.is_visible
+    _toucher_osc(osc)
     await db.commit()
     await db.refresh(osc)
     return osc
@@ -1892,6 +2099,7 @@ async def update_osc_poles(
     )
     new_poles = list(poles_result.scalars().all())
     osc.poles = new_poles
+    _toucher_osc(osc)
 
     await db.commit()
     await db.refresh(osc)
@@ -2245,6 +2453,7 @@ async def create_evenement(
         lieu=evenement_in.lieu,
         statut=evenement_in.statut,
         crasc_id=resolved_crasc_id,
+        osc_id=evenement_in.osc_id,
     )
     db.add(db_evt)
     try:

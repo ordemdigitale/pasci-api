@@ -20,7 +20,7 @@ from app.services.photos_actualite import PHOTOS_MINIMUM, enregistrer_photo
 from app.schemas.crasc import (
     NewsRead,
     NewsReadDetail,
-    NewsUpdate, MaNewsRead, NewsAdminListe
+    NewsUpdate, MaNewsRead, NewsAdminListe, NewsAdminRead,
 )
 from app.models.crasc import Crasc, News, Osc
 from app.models.fiche_actualite import FicheActualite, NewsPhoto
@@ -767,7 +767,7 @@ async def lister_news_admin(
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     search: Optional[str] = Query(None, description="Titre, texte, CRASC ou OSC"),
-    statut_publication: Optional[Literal["publie", "en_attente", "rejete"]] = Query(None),
+    statut_publication: Optional[Literal["publie", "en_attente", "rejete", "depublie"]] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_redacteur_or_staff),
 ):
@@ -788,6 +788,7 @@ async def lister_news_admin(
             func.count(News.id).filter(News.osc_id.is_not(None)),
             func.count(News.id).filter(News.created_at >= func.date_trunc("month", func.now())),
             func.count(News.id).filter(News.statut_publication == "en_attente"),
+            func.count(News.id).filter(News.statut_publication == "depublie"),
         ).where(*portee)
     )).one()
 
@@ -821,6 +822,7 @@ async def lister_news_admin(
             "osc": compteurs[2],
             "ce_mois": compteurs[3],
             "en_attente": compteurs[4],
+            "depubliees": compteurs[5],
         },
     }
 
@@ -1008,9 +1010,12 @@ async def update_news(
 @news_router.get("/admin/en-attente", response_model=List[NewsReadDetail])
 async def list_news_en_attente(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_staff_user),
+    current_user: User = Depends(get_current_redacteur_crasc_or_staff),
 ):
-    """Liste toutes les actualités en attente de validation (staff only)."""
+    """
+    Actualités en attente de validation. Le point focal du CRASC y accède
+    aussi, limité à son CRASC, pour pouvoir rejeter un article.
+    """
     query = select(News).where(News.statut_publication == "en_attente").options(selectinload(News.crasc), selectinload(News.osc)).order_by(News.created_at.asc())
     if not current_user.is_superuser:
         query = query.where(News.crasc_id == current_user.crasc_id)
@@ -1053,11 +1058,25 @@ async def valider_news(
         description="Codes des motifs cochés, séparés par des virgules (voir GET /news/motifs-rejet)",
     ),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_staff_user),
+    current_user: User = Depends(get_current_redacteur_crasc_or_staff),
 ):
-    """Approuver ou rejeter une actualité (staff only). Un rejet est envoyé par email au rédacteur."""
+    """
+    Approuver ou rejeter une actualité.
+
+    La publication reste réservée au staff. Le **point focal** du CRASC
+    (rédacteur rattaché à un CRASC) peut en revanche rejeter un article de
+    son CRASC : le rejet motivé part par courriel à l'expéditeur, c'est-à-dire
+    au compte qui a soumis l'article.
+    """
     if action not in ("publie", "rejete"):
         raise HTTPException(status_code=400, detail="Action invalide. Utilisez 'publie' ou 'rejete'.")
+
+    est_point_focal = not (current_user.is_staff or current_user.is_superuser)
+    if est_point_focal and action != "rejete":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Le point focal peut rejeter un article ; sa publication revient au CRASC.",
+        )
 
     codes = [c.strip() for c in (motifs or "").split(",") if c.strip()]
     inconnus = [c for c in codes if c not in MOTIFS_REJET_ACTUALITE]
@@ -1071,7 +1090,7 @@ async def valider_news(
     news = result.scalar_one_or_none()
     if not news:
         raise HTTPException(status_code=404, detail="Actualité non trouvée.")
-    # Un admin CRASC ne modère que les actualités de son CRASC
+    # Un admin CRASC ou un point focal ne modère que les actualités de son CRASC
     if not current_user.is_superuser and news.crasc_id != current_user.crasc_id:
         raise HTTPException(status_code=403, detail="Vous ne pouvez modérer que les actualités de votre CRASC.")
     news.statut_publication = action
@@ -1109,6 +1128,56 @@ async def valider_news(
                 crasc=news.crasc.name if news.crasc else None,
                 osc=news.osc.name if news.osc else None,
             )
+    return news
+
+
+@news_router.patch("/{news_slug}/publication", response_model=NewsAdminRead)
+async def changer_publication_news(
+    news_slug: str,
+    action: Literal["depublier", "republier"] = Query(..., description="depublier ou republier"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff_user),
+):
+    """
+    Retirer un article de la publication, ou le remettre en ligne.
+
+    Dépublier n'est pas rejeter : l'article reste intact, aucun motif n'est
+    exigé et aucun courriel n'est envoyé à son auteur. Il quitte simplement
+    les listes publiques jusqu'à ce qu'on le republie.
+    """
+    result = await db.execute(
+        select(News).where(News.slug == news_slug).options(selectinload(News.crasc), selectinload(News.osc))
+    )
+    news = result.scalar_one_or_none()
+    if not news:
+        raise HTTPException(status_code=404, detail="Actualité non trouvée.")
+    if not current_user.is_superuser and news.crasc_id != current_user.crasc_id:
+        raise HTTPException(status_code=403, detail="Vous ne pouvez gérer que les actualités de votre CRASC.")
+
+    if action == "depublier":
+        if news.statut_publication != "publie":
+            raise HTTPException(status_code=400, detail="Seul un article publié peut être dépublié.")
+        news.statut_publication = "depublie"
+    else:
+        if news.statut_publication not in ("depublie", "rejete"):
+            raise HTTPException(status_code=400, detail="Cet article n'est pas dépublié.")
+        news.statut_publication = "publie"
+        # Un article republié ne conserve pas les motifs de son rejet
+        news.motifs_rejet = None
+        news.motif_rejet_detail = None
+    news.updated_at = datetime.now(timezone.utc)
+
+    await db.commit()
+    await db.refresh(news)
+
+    await journaliser(
+        db,
+        current_user,
+        action="actualite_depubliee" if action == "depublier" else "actualite_republiee",
+        cible_type="actualite",
+        cible_id=str(news.id),
+        cible_libelle=news.title,
+    )
     return news
 
 

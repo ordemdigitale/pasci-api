@@ -33,6 +33,11 @@ class User(SQLModel, table=True):
   is_expert: bool = Field(default=False)
   expert_poles: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
 
+  # Bailleur : suit les pôles listés, en lecture seule (mêmes règles que
+  # l'expert, sans droit d'animation)
+  is_bailleur: bool = Field(default=False)
+  bailleur_poles: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+
   # CRASC rattaché (pour les admin CRASC = is_staff)
   crasc_id: Optional[int] = Field(default=None, foreign_key="crasc.id", nullable=True)
 
@@ -90,6 +95,20 @@ class User(SQLModel, table=True):
   def anime_le_pole(self, pole_id: Optional[int]) -> bool:
       """Vrai si le compte est expert de ce pôle."""
       return pole_id is not None and pole_id in self.expert_pole_ids
+
+  @property
+  def bailleur_pole_ids(self) -> list:
+      """Pôles suivis par le bailleur (vide pour les autres comptes)."""
+      if not self.is_bailleur or not self.bailleur_poles:
+          return []
+      try:
+          return [int(i) for i in json.loads(self.bailleur_poles)]
+      except (ValueError, TypeError):
+          return []
+
+  def suit_le_pole(self, pole_id: Optional[int]) -> bool:
+      """Vrai si le compte est bailleur de ce pôle."""
+      return pole_id is not None and pole_id in self.bailleur_pole_ids
 
   @property
   def is_authenticated(self) -> bool:

@@ -63,6 +63,11 @@ class Formation(SQLModel, table=True):
     # Capacity
     max_participants: Optional[int] = Field(None, ge=1, description="Nombre maximum de participants")
     current_participants: int = Field(default=0, ge=0, description="Nombre actuel de participants")
+    # Formation hybride : quotas distincts par mode. Quand le présentiel est
+    # complet, seule l'inscription en ligne reste proposée ; quand les deux
+    # sont pleins, la formation est complète.
+    max_presentiel: Optional[int] = Field(None, ge=0, description="Places en présentiel (hybride)")
+    max_en_ligne: Optional[int] = Field(None, ge=0, description="Places en ligne (hybride)")
 
     # Catégorie thématique
     categorie: Optional[str] = Field(default=None, max_length=200, description="Catégorie thématique de la formation")
@@ -205,6 +210,10 @@ class FormationInscription(SQLModel, table=True):
     zone_crasc: Optional[str] = Field(default=None, max_length=50, description="Centre, Est, Nord, Ouest, Sud")
     # « resident » : habite la ville où se tient la formation ; sinon « non_resident »
     residence: Optional[str] = Field(default=None, max_length=20)
+    # Mode choisi par le participant : « presentiel » ou « en_ligne ».
+    # Renseigné pour toute formation, pas seulement les hybrides, afin de
+    # pouvoir compter les publics formés par mode.
+    mode_participation: Optional[str] = Field(default=None, max_length=20)
     is_completed: bool = Field(default=False)
     completed_at: Optional[datetime] = Field(default=None)
     certificate_issued: bool = Field(default=False)

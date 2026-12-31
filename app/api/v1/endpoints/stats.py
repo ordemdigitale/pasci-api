@@ -1,6 +1,6 @@
 # app/api/v1/endpoints/stats.py
 from fastapi import APIRouter, Depends, Query
-from sqlmodel import select, func, desc
+from sqlmodel import select, func, desc, or_
 from sqlmodel.ext.asyncio.session import AsyncSession
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta, timezone
@@ -10,6 +10,7 @@ from app.models.crasc import Crasc, Region, Osc, OscType, News
 from app.models.jobs import Jobs
 from app.models.adhesion import DemandeAdhesion
 from app.models.documentation import Documentation
+from app.models.offre_projet import OffreProjet
 from app.core.auth import get_current_staff_user
 from app.models.key_stats import KeyStats
 from app.models.users import User
@@ -456,6 +457,16 @@ async def get_back_office_stats(
         "adhesions_en_attente": await compter(DemandeAdhesion.statut == "en_attente", *adhesions_portee),
         "adhesions_total": await compter(DemandeAdhesion.id.is_not(None), *adhesions_portee),
         "offres_emploi_actives": await compter(Jobs.is_expired == False, Jobs.statut_publication == "publie"),
+        # Offres de projet : non rattachées à un CRASC, comptées comme les offres d'emploi
+        "offres_projet_publiees": await compter(OffreProjet.statut_publication == "publie"),
+        "offres_projet_en_attente": await compter(OffreProjet.statut_publication == "en_attente"),
+        "offres_projet_ouvertes": await compter(
+            OffreProjet.statut_publication == "publie",
+            or_(
+                OffreProjet.date_limite_soumission.is_(None),
+                OffreProjet.date_limite_soumission >= datetime.now(timezone.utc),
+            ),
+        ),
     }
 
     activites: List[Dict[str, Any]] = []
@@ -494,6 +505,15 @@ async def get_back_office_stats(
         )).scalars():
             ajouter("emploi", "Offre d'emploi publiée", f"{j.title} - {j.employer}", j.publication_date or j.created_at,
                     f"/admin/emplois/{j.slug}/modifier" if j.slug else "/admin/emplois")
+
+        for o in (await db.execute(
+            select(OffreProjet).where(OffreProjet.statut_publication.in_(("publie", "en_attente")))
+            .order_by(desc(OffreProjet.date_publication)).limit(limite)
+        )).scalars():
+            en_attente = o.statut_publication == "en_attente"
+            ajouter("offre_projet", "Offre de projet à valider" if en_attente else "Offre de projet publiée",
+                    f"{o.nom} - {o.osc}", o.date_publication,
+                    f"/admin/projets/{o.slug}/modifier" if o.slug else "/admin/projets")
 
         for u in (await db.execute(
             select(User).order_by(desc(User.date_joined)).limit(limite)
